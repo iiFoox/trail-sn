@@ -211,7 +211,7 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
               : <><span class="muted small">{P.createdAs}</span><Val cls="new" raw={c.newValue} text={valueLabel(r, c.newValue)} refTable={r.refTable} origin={origin} empty={P.empty} /></>
           ) : <span class="muted small">{r.fieldNotInHistory ? s.notInHistory : s.noChanges}</span>}
         </div>
-        {c && <div class="when2">{when(c.at)}{(() => { const d = traceDaysLeft(c); return d !== null ? <span class="expire" title={P.expireHint}>{fmt(d === 0 ? P.expireToday : P.expireIn, { n: d })}</span> : null; })()}</div>}
+        {c && <div class="when2">{when(c.at)}{(() => { const d = traceDaysLeft(c, r.retentionDays); return d !== null ? <span class="expire" title={P.expireHint}>{fmt(d === 0 ? P.expireToday : P.expireIn, { n: d })}</span> : null; })()}</div>}
         {c && r.changes.length > 1 && <ChangePath r={r} sel={sel} onPick={setSel} />}
       </div>
       {r.dotWalk && (
@@ -617,10 +617,11 @@ function FactRow({ kind, detail, source, field, ok, i = 0 }: { kind: string; det
 /** Retenção padrão das fontes de rastro (sys_auto_flush): o que sustenta a resposta some depois disso. */
 const RETENTION_DAYS: Record<string, number> = { sysevent: 7, sys_flow_context: 14, syslog_transaction: 56 };
 /** Dias até a prova principal desta mudança expirar (só quando faltam menos de 30); null = não se aplica. */
-export function traceDaysLeft(c: Change): number | null {
+export function traceDaysLeft(c: Change, instance?: Partial<Record<string, number>>): number | null {
   const top = c.evidence[0];
   if (!top) return null;
-  const days = top.facts.map((f) => RETENTION_DAYS[f.source]).filter((x): x is number => !!x);
+  // A retenção lida da própria instância vale mais que a de fábrica: em produção ela costuma ser menor.
+  const days = top.facts.map((f) => instance?.[f.source] ?? RETENTION_DAYS[f.source]).filter((x): x is number => !!x);
   if (!days.length) return null;
   const age = (Date.now() - Date.parse(c.at.replace(' ', 'T') + 'Z')) / 864e5;
   const left = Math.floor(Math.min(...days) - age);

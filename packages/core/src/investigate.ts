@@ -835,6 +835,8 @@ export async function investigate(
     gaps,
     ...(olderChanges > 0 ? { olderChanges } : {}),
     ...(auditTruncated ? { auditTruncated: true } : {}),
+    // `opts.retention` vem em segundos (sys_auto_flush); o resultado leva em dias, que é como a tela conta.
+    ...(opts.retention && Object.keys(opts.retention).length ? { retentionDays: Object.fromEntries(Object.entries(opts.retention).filter(([, v]) => typeof v === 'number' && v > 0).map(([k, v]) => [k, (v as number) / 86400])) } : {}),
     ...(auditFrom === 'history' ? { auditFrom, historyFields, ...(historyFields && !historyFields.includes(target.field) ? { fieldNotInHistory: true } : {}), ...(historyLinesUsed ? { historyLines: true } : {}) } : {}),
     ...(transactionChain ? { transactionChain: true } : {}),
     ...(recordEvents?.length ? { recordEvents } : {}),

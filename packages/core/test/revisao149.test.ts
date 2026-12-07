@@ -149,3 +149,26 @@ describe('regras negadas e o cache de metadados', () => {
     expect(store.size).toBe(0);
   });
 });
+
+describe('linha do tempo montada pelos envios de formulário (sem auditoria)', () => {
+  it('envios sem sys_modCount são gravações separadas; campo mandado vazio sem valor original não é mudança', async () => {
+    const s = scenario();
+    s.record.sys_created_on = shiftStr(T0, -3600);
+    s.record.sys_updated_on = T0;
+    tx(s, shiftStr(T0, -120), 'form', `/incident.do?sys_uniqueValue=${INC.sysId}&sys_original.incident.description=a&incident.description=b&incident.work_notes=`, 'pessoa');
+    tx(s, shiftStr(T0, -60), 'form', `/incident.do?sys_uniqueValue=${INC.sysId}&sys_original.incident.description=b&incident.description=c`, 'pessoa');
+    s.client.deny('sys_audit');
+    const t = await recordTimeline(build(s), { table: 'incident', sysId: INC.sysId });
+    expect(t.saves).toHaveLength(2);
+    expect(t.saves.flatMap((x) => x.fields.map((f) => f.field))).not.toContain('work_notes');
+  });
+});
+
+describe('retenção da instância no resultado', () => {
+  it('vai em dias (o motor recebe em segundos)', async () => {
+    const s = scenario();
+    audit(s, 'description', 'a', 'b', T0, 'admin', 1);
+    const r = await investigate(build(s), { table: 'incident', number: INC.number, field: 'description' }, { retention: { sysevent: 3 * 86400, syslog_transaction: 30 * 86400 } });
+    expect(r.retentionDays).toEqual({ sysevent: 3, syslog_transaction: 30 });
+  });
+});

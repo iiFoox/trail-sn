@@ -257,6 +257,8 @@ export interface Investigation {
   recordEvents?: UnauditedEvent[];
   /** Mudanças mais antigas do campo que não foram analisadas (só as `maxChanges` mais recentes são). */
   olderChanges?: number;
+  /** Retenção das fontes de rastro nesta instância, em dias (sys_auto_flush), quando foi lida. */
+  retentionDays?: Partial<Record<string, number>>;
   /** A auditoria do registro tem mais linhas que o limite lido: só as mais recentes entraram na análise. */
   auditTruncated?: boolean;
   /** Regras ativas que gravam este campo com valores diferentes e podem rodar juntas. */

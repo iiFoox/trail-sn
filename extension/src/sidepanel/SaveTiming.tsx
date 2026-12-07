@@ -64,7 +64,7 @@ export function SaveTimingCard({ r, c, origin }: { r: Investigation; c: Change; 
       {total === undefined ? <div class="pad small save-text">{describeSaveTiming(res, lang)}</div>
         : <Fold nested cls="save-detail" open={false} icon={Glyph.clock} title={U.saveDetail}><div class="pad small save-text">{describeSaveTiming(res, lang)}</div></Fold>}
       {ran.length > 0 && (
-        <Fold nested cls="save-ran" icon={Glyph.rule} title={U.saveRan} count={ran.length}>
+        <Fold nested cls="save-ran" icon={Glyph.rule} title={U.saveRan} count={ran.filter((x) => x.seen).length} {...(ran.some((x) => !x.seen) ? { hint: fmt(U.savePredicted, { n: ran.filter((x) => !x.seen).length }) } : {})}>
           {ran.map((x) => (
             <div class="li">
               <span class="ck">{RAN_ICON[x.kind]}</span>

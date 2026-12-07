@@ -120,15 +120,21 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
       rows = byWindow.rows.filter((x) => x.type === 'form' && (x.url ?? '').includes(sysId));
     }
     const built: Row[] = [];
+    let lastCp = 1;
     for (const x of rows) {
       const startMs = toMs(x.start_process_at || x.sys_created_on || '');
       const s = parseSubmit(x.url ?? '', target.table, startMs);
       if (!s || Number.isNaN(startMs)) continue;
       const at = new Date(startMs).toISOString().slice(0, 19).replace('T', ' ');
-      const cp = s.insert ? 1 : Math.max(2, (s.sysModCount ?? 0) + 1);
+      // Envio sem sys_modCount na URL (cortada, ou formulário que não manda): cada um é uma gravação própria, na ordem em
+      // que aconteceu. Antes todos recebiam o mesmo número e viravam uma gravação só.
+      const cp = s.insert ? 1 : s.sysModCount !== undefined ? Math.max(2, s.sysModCount + 1) : Math.max(2, lastCp + 1);
+      lastCp = Math.max(lastCp, cp);
       for (const c of s.changes) {
         // Campo com ponto é de outro registro mostrado no formulário (dot-walking), não deste.
         if (c.field.includes('.')) continue;
+        // Campo que o formulário mandou vazio e sem valor original (anotações em branco), ou igual ao que já estava: não é mudança.
+        if ((c.oldValue === undefined && !c.newValue) || c.oldValue === c.newValue) continue;
         built.push({ fieldname: c.field, oldvalue: c.oldValue ?? '', newvalue: c.newValue ?? '', user: x.sys_created_by ?? '', sys_created_on: at, record_checkpoint: String(cp) });
         const p = fieldPair(x.url ?? '', target.table, c.field);
         const m = (formDisplay[c.field] ??= {});

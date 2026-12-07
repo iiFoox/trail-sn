@@ -21,8 +21,9 @@ Continuação da revisão de 06/12, a pedido do dono. Commit `f6a7808` com tudo 
 - **Boas-vindas uma única vez (pedido do dono: "no máximo 1x").** Era uma vez por registro, e o aviso voltava a cada registro novo. Agora aparece só na primeira vez; quem já foi saudado em qualquer registro não vê de novo. `tests/e2e/reload.mjs` ajustado.
 - **Primeira execução:** permissão negada no clique do ícone deixa um "!" no ícone da extensão naquela aba, com o motivo no título (antes nada acontecia); o painel vazio, sem instância, oferece "Ver um exemplo" (modo de demonstração) e "Conectar uma instância".
 - **Contraste dos ícones dos campos:** cinza mais escuro e sem transparência (era cerca de 2,6:1 sobre branco).
-- **Testes:** 1216 unitários, 12 suítes e2e, typecheck e build OK.
-- **Em aberto (acabamento):** linha do tempo montada pelo log de transações (mudança de vazio para vazio; gravações que se fundem sem `sys_modCount`); "Rodaram neste salvamento" somando regras só previstas; retenção fixa na tela; páginas que não são de tabela (`ui_page.do`) viram "tabela"; Alt+Shift+T fixo na página; alternador de tema fora de sincronia com Configurações; links dentro de linhas clicáveis (o link fica; falta separar os dois para leitor de tela); demais plurais; ficha da loja, notas da versão e site.
+- **Acabamento (terceiro commit do dia):** linha do tempo montada pelos envios de formulário não mostra mais campo mandado vazio sem valor original, e envios sem `sys_modCount` viram gravações separadas; "O que rodou neste salvamento" conta só o que tem registro de execução e diz ao lado quantas são só pela condição; "Rastro some em N dias" usa a retenção lida da instância (`Investigation.retentionDays`, em dias; o motor recebe em segundos); páginas da plataforma que não são tabela (`ui_page.do`, `nav_to.do`, `home.do`) não viram mais "tabela"; mais plurais. Conferido na PDI.
+- **Testes:** 1218 unitários, 12 suítes e2e, typecheck e build OK.
+- **Em aberto (acabamento):** Alt+Shift+T fixo na página; alternador de tema fora de sincronia com Configurações; links dentro de linhas clicáveis (o link fica; falta separar os dois para leitor de tela); demais plurais; ficha da loja, notas da versão e site.
 
 ---
 

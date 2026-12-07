@@ -205,6 +205,7 @@ function frameKind(): NonNullable<PageContext['frame']> {
 let ctx: PageContext = { origin, surface: 'unknown', frame: frameKind(), ...contextFromUrl(location.href) };
 let lastSent = '';
 
+const NOT_A_TABLE = /^(ui_page|nav_to|navpage|navigator|home|welcome|login|logout|login_redirect|external_logout_complete|sys_report_template|report_home|studio|context_help|textsearch|system_properties_ui)$/;
 function contextFromUrl(href: string): Partial<PageContext> {
   try {
     const u = new URL(href);
@@ -222,6 +223,9 @@ function contextFromUrl(href: string): Partial<PageContext> {
     // UI16: /incident.do?sys_id=...
     m = u.pathname.match(/^\/([a-z0-9_]+)\.do$/);
     const sysId = u.searchParams.get('sys_id') ?? undefined;
+    // Páginas da plataforma que terminam em .do e não são tabela (ui_page.do, nav_to.do, home.do), com ou sem sys_id:
+    // sem isto o nome delas ia como "tabela" para a busca manual do painel.
+    if (m && NOT_A_TABLE.test(m[1]!)) return { surface: 'ui16' };
     if (m && sysId && /^[0-9a-f]{32}$/.test(sysId)) return { table: m[1], sysId, surface: 'ui16' };
     // Lista (incident_list.do, sem sys_id): a tabela é incident, não "incident_list" (ia assim para a busca manual).
     if (m && !u.searchParams.has('sys_id') && m[1]!.endsWith('_list') && m[1]!.length > 5) return { table: m[1]!.slice(0, -5), surface: 'ui16' };
