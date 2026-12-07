@@ -3,7 +3,7 @@
  * guarda estado em chrome.storage.session e abre o painel. Não toca no DOM.
  * Nenhum estado em memória que importe: o worker pode ser encerrado a qualquer momento.
  */
-import { FetchRestClient, detectAccess, fetchRetention, fetchTokenFromHtml, investigate, batchItemFrom, fieldMap, previewChange, recordTimeline, scanTableConflicts, type AccessReport, type BatchItem, type MetaCache, type TableMeta, recordFlows, tableAutomations, fieldState, fieldStates, fieldRules, simulateValue, saveTiming, visibility, findUsers, compareInstances, recordVersions, versionPayloads, resolveDotWalk, DOT_PATH } from '@trail/core';
+import { FetchRestClient, forgetInstanceCaches, detectAccess, fetchRetention, fetchTokenFromHtml, investigate, batchItemFrom, fieldMap, previewChange, recordTimeline, scanTableConflicts, type AccessReport, type BatchItem, type MetaCache, type TableMeta, recordFlows, tableAutomations, fieldState, fieldStates, fieldRules, simulateValue, saveTiming, visibility, findUsers, compareInstances, recordVersions, versionPayloads, resolveDotWalk, DOT_PATH } from '@trail/core';
 import { addInstance, INSTANCES_KEY, isEnabled, listInstances, looksLikeServiceNow, removeInstance } from '../shared/instances';
 import { loadPrefs, PREFS_KEY, savePrefs, type PanelMode } from '../shared/prefs';
 import { normalizeInstanceLanguage, storageKey, type Message, type PageContext, type ProbeResult, type TabState } from '../shared/messages';
@@ -160,12 +160,22 @@ async function openPanel(tabId: number | undefined, mode?: PanelMode): Promise<v
     if (tabId !== undefined) await chrome.sidePanel.open({ tabId }).catch(() => { /* já aberto ou sem gesto */ });
     return;
   }
+  // Sem o modo no pedido (menu "Trail" da página), a preferência lida antes evita o await que faria o gesto se perder.
+  if (mode === undefined && knownPanelMode === 'side') {
+    if (tabId !== undefined) await chrome.sidePanel.open({ tabId }).catch(() => openFloat(tabId).catch(() => undefined));
+    return;
+  }
   const m = mode ?? (await loadPrefs()).panelMode;
+  knownPanelMode = m;
   if (m === 'window') return openWindow();
   if (m === 'float') { if (tabId !== undefined) await openFloat(tabId); else await openWindow(); return; }
-  // Abrir o painel lateral precisa de gesto do usuário; clique no ícone, no popup ou no menu contam.
-  if (tabId !== undefined) await chrome.sidePanel.open({ tabId }).catch(() => { /* já aberto ou sem gesto */ });
+  // Abrir o painel lateral precisa de gesto do usuário; clique no ícone, no popup ou no menu contam. Se o gesto já se
+  // perdeu (worker recém-acordado, preferência ainda não lida), o painel abre na página em vez de não abrir nada.
+  if (tabId !== undefined) await chrome.sidePanel.open({ tabId }).catch(() => openFloat(tabId).catch(() => undefined));
 }
+/** Cópia em memória de onde o painel abre. Não é estado: se o worker reiniciar, é lida de novo das preferências. */
+let knownPanelMode: PanelMode | undefined;
+void loadPrefs().then((p) => { knownPanelMode = p.panelMode; }).catch(() => undefined);
 chrome.windows.onRemoved.addListener((id) => void session.get(WINDOW_KEY).then((o) => { if (o[WINDOW_KEY] === id) void session.remove(WINDOW_KEY); }));
 
 // ---------- estado por aba ----------
@@ -174,8 +184,59 @@ async function getTab(tabId: number): Promise<TabState> {
   return (o[storageKey.tab(tabId)] as TabState | undefined) ?? { tabId, status: 'idle' };
 }
 async function setTab(state: TabState): Promise<void> {
-  await session.set({ [storageKey.tab(state.tabId)]: state });
+  const key = storageKey.tab(state.tabId);
+  try { await session.set({ [key]: state }); } catch {
+    // Sessão do navegador cheia (cota de 10 MB): os metadados guardados são só economia e saem para o estado da aba
+    // caber. Sem isto, a gravação falhava, a análise nunca saía de "rodando" e todas as seguintes falhavam também.
+    const all = await session.get(null).catch(() => ({} as Record<string, unknown>));
+    const cached = Object.keys(all).filter((k) => k.startsWith('meta:') || k.startsWith('meta|'));
+    if (cached.length) await session.remove(cached).catch(() => undefined);
+    try { await session.set({ [key]: state }); } catch {
+      // Ainda não coube: fica só o essencial, com o erro dito, em vez de um painel preso.
+      await session.set({ [key]: { tabId: state.tabId, ...(state.ctx ? { ctx: state.ctx } : {}), status: 'error', error: 'Result too large to store in the browser session' } satisfies TabState }).catch(() => undefined);
+    }
+  }
 }
+/**
+ * Lê, altera e grava o estado da aba sem que outra gravação entre no meio. O contexto de cada quadro, o progresso do
+ * lote e o fim da investigação escrevem na mesma chave: sem fila, quem lia "rodando" e gravava depois do "pronto"
+ * devolvia o painel para "rodando" (e o resultado sumia). Devolver undefined é não gravar nada.
+ */
+const tabQueues = new Map<number, Promise<unknown>>();
+function patchTab(tabId: number, change: (cur: TabState) => TabState | undefined): Promise<void> {
+  const run = (tabQueues.get(tabId) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+    const next = change(await getTab(tabId));
+    if (next) await setTab(next);
+  });
+  tabQueues.set(tabId, run);
+  void run.finally(() => { if (tabQueues.get(tabId) === run) tabQueues.delete(tabId); }).catch(() => undefined);
+  return run;
+}
+
+/**
+ * Análise que estava rodando quando o worker foi encerrado não volta: o trabalho vivia na memória. Ao iniciar, o que
+ * ficou "rodando" desde antes deste início vira erro com "Tentar de novo"; sem isso o painel girava para sempre.
+ */
+const INTERRUPTED = 'Analysis interrupted: the extension worker restarted';
+const WORKER_STARTED = Date.now();
+async function sweepInterrupted(): Promise<void> {
+  const all = await session.get(null);
+  const before = (iso?: string) => !!iso && Date.parse(iso) < WORKER_STARTED;
+  // Metadados vencidos (regras e scripts guardados por 10 min) só eram ignorados na leitura e ficavam ocupando a sessão.
+  const stale = Object.entries(all).filter(([k, v]) => k.startsWith('meta:') && Date.now() - ((v as { at?: number })?.at ?? 0) > META_TTL_MS).map(([k]) => k);
+  if (stale.length) await session.remove(stale).catch(() => undefined);
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith('tab:')) continue;
+    const st = value as TabState;
+    if (st.status === 'running' && before(st.startedAt)) {
+      await session.set({ [key]: { ...st, status: 'error', error: INTERRUPTED } satisfies TabState });
+    } else if (st.batch?.status === 'running' && before(st.batch.startedAt)) {
+      const items = st.batch.items.map((it) => (it.status === 'pending' ? { ...it, status: 'error' as const, error: INTERRUPTED } : it));
+      await session.set({ [key]: { ...st, batch: { ...st.batch, items, status: 'done' } } satisfies TabState });
+    }
+  }
+}
+void sweepInterrupted().catch(() => undefined);
 
 async function languageFor(origin: string, tabId?: number, explicit?: string): Promise<string> {
   if (explicit) return normalizeInstanceLanguage(explicit);
@@ -188,8 +249,24 @@ async function languageFor(origin: string, tabId?: number, explicit?: string): P
 }
 
 // ---------- token ----------
-async function rememberToken(origin: string, token: string | undefined): Promise<void> {
+async function rememberToken(origin: string, token: string | undefined, userName?: string): Promise<void> {
+  // Token ou usuário diferente do último visto nesta instância = outra sessão (login com outra conta, personificação).
+  // O que foi lido com a sessão anterior não vale para esta: na PDI (06/12/2026), depois de personificar um usuário
+  // itil, o painel seguia dizendo "acesso completo" e listando as regras de negócio lidas como admin.
+  const seenKey = `session-of:${origin}`;
+  const seen = (await session.get(seenKey))[seenKey] as { token?: string; user?: string } | undefined;
+  const changed = !!seen && ((!!token && !!seen.token && token !== seen.token) || (!!userName && !!seen.user && userName !== seen.user));
+  if (changed) await forgetSessionData(origin);
+  if (token || userName) await session.set({ [seenKey]: { token: token ?? seen?.token, user: userName ?? seen?.user } });
   if (token) await session.set({ [storageKey.token(origin)]: token });
+}
+/** Apaga o que depende de quem está logado: relatório de acesso, sondagem, retenção e metadados lidos da instância. */
+async function forgetSessionData(origin: string): Promise<void> {
+  const all = await session.get(null);
+  const own = new Set([storageKey.access(origin), storageKey.probe(origin), `retention:${origin}`]);
+  const keys = Object.keys(all).filter((k) => own.has(k) || k.startsWith(`meta:${origin}:`) || k.startsWith(`meta|${origin}|`));
+  if (keys.length) await session.remove(keys);
+  forgetInstanceCaches(origin);
 }
 /**
  * Token buscado no HTML da instância, por origem. Vale até a instância recusar (401): antes, cada ação do painel
@@ -290,6 +367,22 @@ async function clearCache(origin: string): Promise<void> {
   const all = await session.get(null);
   const keys = Object.keys(all).filter((k) => k.startsWith(`meta:${origin}:`) || k === storageKey.access(origin));
   if (keys.length) await session.remove(keys);
+  // "Limpar cache" depois de ganhar um papel: as recusas guardadas em memória também saem.
+  forgetInstanceCaches(origin);
+}
+/**
+ * Ao desconectar (ou perder a permissão), nada da instância fica guardado: token, idioma, fuso, sondagem, retenção,
+ * metadados e os resultados das abas dela. Antes só saíam os metadados e o relatório de acesso.
+ */
+async function forgetOrigin(origin: string): Promise<void> {
+  const all = await session.get(null);
+  const own = new Set([storageKey.access(origin), storageKey.token(origin), storageKey.language(origin), storageKey.timeZone(origin), storageKey.probe(origin), `retention:${origin}`, `connect:${origin}`, `session-of:${origin}`]);
+  const keys = Object.keys(all).filter((k) => own.has(k) || k.startsWith(`meta:${origin}:`) || k.startsWith(`meta|${origin}|`)
+    || (k.startsWith('tab:') && (all[k] as TabState | undefined)?.ctx?.origin === origin));
+  if (keys.length) await session.remove(keys);
+  // Lugar da bolinha e do painel flutuante nesta instância (guardados pela página).
+  await chrome.storage.local.remove([`trail.bubble:${origin}`, `trail.float:${origin}`]).catch(() => undefined);
+  forgetInstanceCaches(origin);
 }
 
 // ---------- ativação por instância ----------
@@ -311,7 +404,7 @@ async function unregisterScripts(origin: string): Promise<void> {
 }
 async function syncRegistrations(): Promise<void> {
   for (const i of await listInstances()) {
-    const granted = await chrome.permissions.contains({ origins: [`${i.origin}/*`] });
+    const granted = await chrome.permissions.contains({ origins: [`${i.origin}/*`] }).catch(() => false);
     if (granted) await registerScripts(i.origin).catch(() => { /* já registrado */ });
     else await unregisterScripts(i.origin).catch(() => undefined);
   }
@@ -382,6 +475,7 @@ chrome.permissions.onRemoved.addListener((p) => {
     void (async () => {
       if (await chrome.permissions.contains({ origins: [`${origin}/*`] }).catch(() => false)) return;
       await unregisterScripts(origin).catch(() => undefined);
+      await forgetOrigin(origin).catch(() => undefined);
       // Sem a permissão, tabs.query não expõe mais a URL. Envia a todas as abas;
       // somente o content da origem revogada se desliga.
       const tabs = await chrome.tabs.query({});
@@ -460,8 +554,18 @@ chrome.action.onClicked.addListener((tab) => {
   })();
 });
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area === 'sync' && ch[PREFS_KEY]) void applyActionBehavior();
-  if (area === 'sync' && ch[INSTANCES_KEY]) void syncPageMenu();
+  if (area === 'sync' && ch[PREFS_KEY]) {
+    void applyActionBehavior();
+    void loadPrefs().then((p) => { knownPanelMode = p.panelMode; }).catch(() => undefined);
+  }
+  if (area === 'sync' && ch[INSTANCES_KEY]) {
+    void syncPageMenu();
+    // Instância desligada em outro dispositivo (a lista é sincronizada): os content scripts registrados aqui saem também.
+    const now = new Set(((ch[INSTANCES_KEY].newValue ?? []) as { origin: string }[]).map((i) => i.origin));
+    for (const old of (ch[INSTANCES_KEY].oldValue ?? []) as { origin: string }[]) {
+      if (!now.has(old.origin)) void unregisterScripts(old.origin).then(() => forgetOrigin(old.origin)).catch(() => undefined);
+    }
+  }
 });
 
 function createMenus(): void {
@@ -497,7 +601,11 @@ function menuText(k: 'float' | 'side' | 'window' | 'icons' | 'options'): string 
 }
 chrome.runtime.onInstalled.addListener((details) => {
   void syncRegistrations(); createMenus(); void applyActionBehavior();
-  if (details.reason === 'update') { void notifyOpenTabs(); void dropLegacyWelcomed(); }
+  if (details.reason === 'update') {
+    void notifyOpenTabs(); void dropLegacyWelcomed();
+    // Metadados guardados pela versão anterior podem não ter o que esta passou a ler (regras de `global`): saem na atualização.
+    void session.get(null).then((all) => { const old = Object.keys(all).filter((k) => k.startsWith('meta:')); return old.length ? session.remove(old) : undefined; }).catch(() => undefined);
+  }
 });
 /** Até a 1.0.0 as boas-vindas guardavam origem, tabela e sys_id em texto, sem limite; a atualização apaga essas chaves. */
 async function dropLegacyWelcomed(): Promise<void> {
@@ -587,7 +695,10 @@ async function checkAccess(origin: string, force = false): Promise<AccessReport>
     const o = await session.get(key);
     const cached = o[key] as AccessReport | undefined;
     // Com fonte lenta, o relatório vale 3 min: refazer a sondagem a cada análise pesava justo na instância lenta.
-    if (cached && (!cached.slow?.length || Date.now() - Date.parse(cached.checkedAt) < SLOW_ACCESS_TTL_MS)) return cached;
+    // "Sem acesso" também vale só 3 min: sondagem feita com a sessão expirada (tela de login) dava "sem acesso" e,
+    // sem prazo, o popup continuava dizendo isso depois do login, até o navegador fechar.
+    const lasting = !cached?.slow?.length && cached?.level !== 'none';
+    if (cached && (lasting || Date.now() - Date.parse(cached.checkedAt) < SLOW_ACCESS_TTL_MS)) return cached;
   }
   const report = await detectAccess(makeClient(origin));
   await session.set({ [key]: report });
@@ -614,7 +725,7 @@ async function batchRun(tabId: number, signal: AbortSignal, origin: string, tabl
   const started = Date.now();
   const items: BatchItem[] = sysIds.map((sysId) => ({ sysId, display: sysId, status: 'pending' }));
   // Cancelado por um clique novo: o painel já mostra a investigação seguinte.
-  const save = async (status: 'running' | 'done') => signal.aborted ? undefined : setTab({ ...(await getTab(tabId)), tabId, status: 'idle', result: undefined, error: undefined, batch: { table, field, items: [...items], status, startedAt: new Date(started).toISOString(), ...(status === 'done' ? { ms: Date.now() - started } : {}) } });
+  const save = (status: 'running' | 'done') => patchTab(tabId, (cur) => (signal.aborted ? undefined : { ...cur, tabId, status: 'idle', result: undefined, error: undefined, batch: { table, field, items: [...items], status, startedAt: new Date(started).toISOString(), ...(status === 'done' ? { ms: Date.now() - started } : {}) } }));
   await save('running');
   const client = roundClient(origin, signal);
   const retention = await retentionFor(origin, client);
@@ -646,8 +757,8 @@ async function recordRun(tabId: number, signal: AbortSignal, origin: string, tab
   const started = Date.now();
   const client = roundClient(origin, signal);
   const base = { table, field: '*', kind: 'fields' as const, startedAt: new Date(started).toISOString() };
-  const fail = async (error: string) => signal.aborted ? undefined : setTab({ ...(await getTab(tabId)), tabId, status: 'idle', result: undefined, batch: { ...base, items: [], status: 'done', error } });
-  await setTab({ ...(await getTab(tabId)), tabId, status: 'idle', result: undefined, error: undefined, batch: { ...base, items: [], status: 'running' } });
+  const fail = (error: string) => patchTab(tabId, (cur) => (signal.aborted ? undefined : { ...cur, tabId, status: 'idle', result: undefined, batch: { ...base, items: [], status: 'done', error } }));
+  await patchTab(tabId, (cur) => ({ ...cur, tabId, status: 'idle', result: undefined, error: undefined, batch: { ...base, items: [], status: 'running' } }));
   try {
     const isId = /^[0-9a-f]{32}$/.test(record);
     const rec = (await client.query({ table, query: isId ? `sys_id=${record}` : `number=${record}`, fields: ['sys_id', 'number', 'name', 'short_description'], limit: 1 })).rows[0];
@@ -662,7 +773,7 @@ async function recordRun(tabId: number, signal: AbortSignal, origin: string, tab
     const lbl: Record<string, string> = {};
     for (const d of [...dict].sort((a, b) => rank(a.name) - rank(b.name))) if (d.element && d.column_label && !(d.element in lbl)) lbl[d.element] = d.column_label;
     const items: BatchItem[] = fields.map((f) => ({ sysId: rec.sys_id!, display, field: f, ...(lbl[f] ? { label: lbl[f] } : {}), status: 'pending' }));
-    const save = async (status: 'running' | 'done') => signal.aborted ? undefined : setTab({ ...(await getTab(tabId)), tabId, status: 'idle', result: undefined, batch: { ...base, sysId: rec.sys_id, display, items: [...items], status, ...(status === 'done' ? { ms: Date.now() - started } : {}) } });
+    const save = (status: 'running' | 'done') => patchTab(tabId, (cur) => (signal.aborted ? undefined : { ...cur, tabId, status: 'idle', result: undefined, batch: { ...base, sysId: rec.sys_id, display, items: [...items], status, ...(status === 'done' ? { ms: Date.now() - started } : {}) } }));
     await save('running');
     const retention = await retentionFor(origin, client);
     let next = 0, last = 0;
@@ -683,10 +794,16 @@ async function recordRun(tabId: number, signal: AbortSignal, origin: string, tab
 async function runInvestigation(tabId: number, origin: string, target: { table: string; sysId?: string; number?: string; field: string }, language: string, token?: string, shown: { label?: string; display?: string } = {}): Promise<void> {
   const signal = startRun(tabId);
   await rememberToken(origin, token);
-  const prev = await getTab(tabId);
   const display = shown.display || target.number;
   const pending = { target, ...(shown.label ? { label: shown.label } : {}), ...(display ? { display } : {}) };
-  await setTab({ ...prev, tabId, status: 'running', startedAt: new Date().toISOString(), result: undefined, error: undefined, batch: undefined, pending });
+  await patchTab(tabId, (prev) => {
+    // Investigação aberta de dentro de uma lista pronta ("Tudo que mudou" ou o lote) guarda a lista: o painel oferece
+    // voltar a ela. Antes a lista era descartada e voltar custava analisar tudo de novo (até 25 campos).
+    const b = prev.batch;
+    const fromBatch = !!b && b.status === 'done' && b.table === target.table && !!target.sysId
+      && (b.kind === 'fields' ? b.sysId === target.sysId && b.items.some((i) => i.field === target.field) : b.field === target.field && b.items.some((i) => i.sysId === target.sysId));
+    return { ...prev, tabId, status: 'running', startedAt: new Date().toISOString(), result: undefined, error: undefined, batch: fromBatch ? b : undefined, pending };
+  });
   try {
     const client = makeClient(origin, signal);
     const retention = await retentionFor(origin, client);
@@ -699,9 +816,9 @@ async function runInvestigation(tabId: number, origin: string, target: { table: 
     ]);
     const result = walk && target.sysId ? { ...found, dotWalk: { from: { table: target.table, sysId: target.sysId }, path: target.field, via: walk.via } } : found;
     // Cancelada por um clique novo: o painel já mostra a investigação seguinte.
-    if (!signal.aborted) await setTab({ ...(await getTab(tabId)), status: 'done', result, access });
+    await patchTab(tabId, (cur) => (signal.aborted ? undefined : { ...cur, status: 'done', result, access }));
   } catch (e) {
-    if (!signal.aborted) await setTab({ ...(await getTab(tabId)), status: 'error', error: (e as Error).message });
+    await patchTab(tabId, (cur) => (signal.aborted ? undefined : { ...cur, status: 'error', error: (e as Error).message }));
   } finally { endRun(tabId, signal); }
 }
 
@@ -725,6 +842,8 @@ async function requestTab(msg: { tabId?: number }, sender: chrome.runtime.Messag
  * tiraria o filtro da consulta); instância como origem https. O content script só fala da própria instância.
  */
 const NAME_RE = /^[a-z0-9_]{1,80}$/;
+/** Pedidos que só as páginas da extensão (painel, popup, opções) fazem. */
+const PANEL_ONLY = new Set<Message['type']>(['activate', 'deactivate', 'clear-cache', 'probe-auth', 'compare-instances', 'back-to-batch', 'cancel-run']);
 const SYSID_RE = /^[0-9a-f]{32}$/;
 const NUMBER_RE = /^[A-Za-z0-9_.-]{1,40}$/;
 function badInput(msg: Message, sender: chrome.runtime.MessageSender): string | undefined {
@@ -734,11 +853,17 @@ function badInput(msg: Message, sender: chrome.runtime.MessageSender): string | 
     try {
       const u = new URL(String(o));
       const local = u.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(u.hostname);
-      if ((u.protocol !== 'https:' && !local) || u.origin !== o) return 'origem';
+      if ((u.protocol !== 'https:' && !local) || u.origin !== o || /[*\s]/.test(u.hostname)) return 'origem';
     } catch { return 'origem'; }
   }
-  if (sender.tab && sender.url && msg.type === 'context') {
-    try { if (new URL(sender.url).origin !== msg.ctx.origin) return 'origem'; } catch { return 'origem'; }
+  // Pedido de content script (uma aba, fora das páginas da extensão): só fala da instância em que está, e não liga,
+  // desliga nem compara instâncias. Antes só o 'context' conferia a origem; um script na instância A podia pedir
+  // dados da B.
+  if (sender.tab && !fromExtensionPage(sender)) {
+    let own: string;
+    try { own = sender.origin ?? new URL(sender.url ?? '').origin; } catch { return 'origem'; }
+    if (origins.some((o) => o !== own)) return 'origem';
+    if (PANEL_ONLY.has(msg.type)) return 'remetente';
   }
   // O contexto da página não é recusado (formulário novo tem sys_id -1): o que não passar é descartado no 'context'.
   const objs = [m, m.target as Record<string, unknown> | undefined].filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
@@ -747,6 +872,8 @@ function badInput(msg: Message, sender: chrome.runtime.MessageSender): string | 
     if (o.field !== undefined && o.field !== '' && o.field !== '*' && !NAME_RE.test(String(o.field)) && !(msg.type === 'investigate' && DOT_PATH.test(String(o.field)))) return 'campo';
     if (o.sysId !== undefined && o.sysId !== '' && !SYSID_RE.test(String(o.sysId))) return 'sys_id';
     if (o.number !== undefined && o.number !== '' && !NUMBER_RE.test(String(o.number))) return 'número';
+    // Usuário digitado no painel ("quem enxerga") entra numa consulta: sem ^, quebra de linha nem javascript:.
+    if (o.user !== undefined && o.user !== '' && (String(o.user).length > 100 || /[\^\r\n]|javascript:/i.test(String(o.user)))) return 'usuário';
   }
   if (m.record !== undefined && !SYSID_RE.test(String(m.record)) && !NUMBER_RE.test(String(m.record))) return 'registro';
   if (Array.isArray(m.sysIds) && !m.sysIds.every((s) => SYSID_RE.test(String(s)))) return 'sys_id';
@@ -762,8 +889,8 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
     switch (msg.type) {
       case 'context': {
         if (tabId === undefined) return;
-        await rememberToken(msg.ctx.origin, msg.ctx.token);
-        const prev = await getTab(tabId);
+        await rememberToken(msg.ctx.origin, msg.ctx.token, msg.ctx.userName);
+        await patchTab(tabId, (prev) => {
         const language = msg.ctx.language ?? (prev.ctx?.origin === msg.ctx.origin ? prev.ctx.language : undefined);
         // O número do registro só vem do quadro com o formulário; o quadro de cima (só URL) não apaga o que já se sabe.
         const display = msg.ctx.display ?? (prev.ctx?.sysId && prev.ctx.sysId === msg.ctx.sysId ? prev.ctx.display : undefined);
@@ -775,9 +902,15 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
         // em registro na lista ocuparia a instância por minutos sem ter pedido. A pessoa pede de novo no painel.
         const moved = !!safeCtx.sysId && !!prev.ctx?.sysId && (safeCtx.sysId !== prev.ctx.sysId || safeCtx.table !== prev.ctx.table);
         const busy = prev.status === 'running' || prev.batch?.status === 'running';
+        // Quadro secundário (iframe de um modal com outro registro, widget): não troca o registro que a aba acompanha
+        // nem apaga o resultado aberto. Antes, abrir um modal de outro registro zerava a investigação, e ao fechar o
+        // contexto ficava preso no registro do modal. Sem registro conhecido ainda, o quadro secundário vale.
+        if (msg.ctx.frame === 'sub' && prev.ctx?.sysId && (moved || !safeCtx.sysId)) return undefined;
         if (moved && !busy && (prev.result || prev.error || prev.batch)) {
-          await setTab({ tabId, ctx: safeCtx, status: 'idle', ...(prev.access ? { access: prev.access } : {}) });
-        } else await setTab({ ...prev, tabId, ctx: safeCtx });
+          return { tabId, ctx: safeCtx, status: 'idle', ...(prev.access ? { access: prev.access } : {}) };
+        }
+        return { ...prev, tabId, ctx: safeCtx };
+        });
         if (msg.ctx.language) await session.set({ [storageKey.language(msg.ctx.origin)]: normalizeInstanceLanguage(msg.ctx.language) });
         if (msg.ctx.timeZone) await session.set({ [storageKey.timeZone(msg.ctx.origin)]: msg.ctx.timeZone });
         return;
@@ -800,7 +933,7 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
       case 'version-payloads':
         return versionPayloads(makeClient(msg.origin), msg.sysIds).catch((e: Error) => ({ error: e.message }));
       case 'field-map':
-        return fieldMap(makeClient(msg.origin), { table: msg.table, field: msg.field });
+        return fieldMap(makeClient(msg.origin), { table: msg.table, field: msg.field }, { lang: (await loadPrefs()).lang });
       case 'field-state':
         return fieldState(makeClient(msg.origin), { ...msg.target, ...(msg.observed ? { observed: msg.observed } : {}), language: await languageFor(msg.origin, await requestTab(msg, sender), msg.language) })
           .catch((e: Error) => ({ error: e.message }));
@@ -812,21 +945,24 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
       case 'investigate': {
         const id = await requestTab(msg, sender);
         if (id === undefined) return;
-        await openPanel(id, msg.mode);
+        // Se abrir o painel falhar (janela que não pôde ser criada), a análise roda assim mesmo e fica guardada na aba.
+        await openPanel(id, msg.mode).catch(() => undefined);
         await runInvestigation(id, msg.origin, msg.target, await languageFor(msg.origin, id, msg.language), msg.token, { ...(msg.label ? { label: msg.label } : {}), ...(msg.display ? { display: msg.display } : {}) });
         return;
       }
       case 'record': {
         const id = await requestTab(msg, sender);
         if (id === undefined) return;
-        await openPanel(id, msg.mode);
+        // Se abrir o painel falhar (janela que não pôde ser criada), a análise roda assim mesmo e fica guardada na aba.
+        await openPanel(id, msg.mode).catch(() => undefined);
         await runRecord(id, msg.origin, msg.table, msg.record, await languageFor(msg.origin, id, msg.language), msg.token);
         return;
       }
       case 'batch': {
         const id = await requestTab(msg, sender);
         if (id === undefined) return;
-        await openPanel(id, msg.mode);
+        // Se abrir o painel falhar (janela que não pôde ser criada), a análise roda assim mesmo e fica guardada na aba.
+        await openPanel(id, msg.mode).catch(() => undefined);
         // No máximo 50 registros por lote: cada um são ~20 consultas, e a sessão do usuário atende em fila.
         await runBatch(id, msg.origin, msg.table, msg.field, msg.sysIds.slice(0, MAX_BATCH), await languageFor(msg.origin, id, msg.language), msg.token);
         return;
@@ -842,7 +978,8 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
         return true;
       }
       case 'open-panel': {
-        await openPanel(tabId ?? (await activeTabId()), msg.mode);
+        // Do popup aberto como aba, sender.tab é a aba do próprio popup: vale a aba que ele informa.
+        await openPanel(await requestTab(msg, sender), msg.mode);
         return;
       }
       case 'probe-auth':
@@ -855,13 +992,13 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
       case 'deactivate':
         await removeInstance(msg.origin);
         await unregisterScripts(msg.origin);
-        await clearCache(msg.origin);
+        await forgetOrigin(msg.origin);
         return true;
       case 'clear-cache':
         await clearCache(msg.origin);
         return true;
       case 'field-rules':
-        return fieldRules(makeClient(msg.origin), msg.target, { language: await languageFor(msg.origin, await requestTab(msg, sender), msg.language) })
+        return fieldRules(makeClient(msg.origin), msg.target, { language: await languageFor(msg.origin, await requestTab(msg, sender), msg.language), lang: (await loadPrefs()).lang })
           .catch((e: Error) => ({ error: e.message }));
       case 'simulate-value': {
         const id = await requestTab(msg, sender);
@@ -886,6 +1023,25 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
         return compareInstances({ client: makeClient(msg.origin), label: label(msg.origin) }, { client: makeClient(msg.other), label: label(msg.other) }, msg.target,
           { language: await languageFor(msg.origin, await requestTab(msg, sender), msg.language) })
           .catch((e: Error) => ({ error: e.message }));
+      }
+      case 'cancel-run': {
+        const id = await requestTab(msg, sender);
+        if (id === undefined) return;
+        runs.get(id)?.abort();
+        // O que já foi analisado do lote fica; o que estava pendente sai. Investigação de um campo volta ao estado anterior.
+        await patchTab(id, (st) => {
+          if (st.batch?.status !== 'running') return { ...st, status: 'idle', error: undefined, pending: undefined };
+          // Lote cancelado sem nenhum item pronto sai de cena: uma lista vazia pareceria "nada mudou".
+          const ready = st.batch.items.filter((i) => i.status !== 'pending');
+          return { ...st, status: 'idle', error: undefined, pending: undefined, batch: ready.length ? { ...st.batch, status: 'done' as const, items: ready } : undefined };
+        });
+        return true;
+      }
+      case 'back-to-batch': {
+        const id = await requestTab(msg, sender);
+        if (id === undefined) return;
+        await patchTab(id, (st) => (st.batch && st.status !== 'running' ? { ...st, status: 'idle', result: undefined, error: undefined, pending: undefined } : undefined));
+        return true;
       }
       case 'open-diff-popup':
         await chrome.windows.create({ url: chrome.runtime.getURL(`src/diff/index.html?k=${encodeURIComponent(msg.key)}`), type: 'popup', width: 1200, height: 860 });

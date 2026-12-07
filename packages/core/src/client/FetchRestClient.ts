@@ -63,6 +63,8 @@ export class FetchRestClient implements RestClient {
   }
 
   async query(req: QueryRequest): Promise<QueryResult> {
+    // Antes de qualquer espera (token, ui/meta, vaga): quem conta prazo por fora fica sabendo que aqui há fila.
+    req.onGate?.('queued');
     // Tabela vira parte do caminho da URL: fora do padrão (minúsculas, números e _), não sai.
     if (!TABLE_NAME.test(req.table) || !req.fields.every((f) => FIELD_NAME.test(f))) return { rows: [], status: 0, access: 'unknown' };
     if (brokenFilter(req.query)) return { rows: [], status: 0, access: 'unknown' };
@@ -79,10 +81,14 @@ export class FetchRestClient implements RestClient {
     if (known) return known;
     const signal = req.signal && this.opts.signal ? AbortSignal.any([req.signal, this.opts.signal]) : req.signal ?? this.opts.signal;
     if (!(await this.gate.acquire(signal))) return { rows: [], status: 0, access: 'timeout' };
+    // Ganhou a vaga: o prazo de quem espera por fora começa agora, não quando a consulta entrou na fila.
+    req.onGate?.('sent');
     try {
       const r = await this.doQuery(req, true);
       // 401 não fica guardado: costuma ser sessão expirando, e esconderia a fonte por 10 min depois do novo login.
-      if ((r.access === 'denied' && r.status === 403) || r.access === 'no_filter') refusals.put(this.opts.baseUrl, this.token, req, r);
+      // A recusa de uma consulta opcional não fica guardada: ela valeria para a consulta principal de mesmo formato
+      // (regras de `global` e regras da tabela filtram pelas mesmas colunas) e a esconderia por 10 min.
+      if (!req.optional && ((r.access === 'denied' && r.status === 403) || r.access === 'no_filter')) refusals.put(this.opts.baseUrl, this.token, req, r);
       return r;
     } finally {
       this.release();
@@ -493,6 +499,18 @@ function queryTerms(query: string): { path: string; order: boolean }[] {
  * Filtro quebrado: comparação, lista ou LIKE sem valor ("campo>=", "campoIN"), data inválida. Na instância, termo assim
  * é ignorado e a consulta devolve linhas quaisquer, ou varre a tabela sem a janela de data. Nunca sai.
  */
+/**
+ * Esquece o que este módulo guarda em memória sobre uma instância: recusas, colunas do ui/meta e histórico do formulário.
+ * As chaves levam o token, mas na personificação o token não muda (PDI, 06/12/2026): sem isto, as recusas recebidas
+ * pelo usuário personificado valiam para o admin por 10 min depois de ele voltar. Vale também para o "Limpar cache".
+ */
+export function forgetInstanceCaches(baseUrl: string): void {
+  const prefix = `${baseUrl.replace(/\/$/, '')}|`;
+  for (const m of [refusals.map, metaCache, metaInflight, histCache] as Map<string, unknown>[]) {
+    for (const k of [...m.keys()]) if (k.startsWith(prefix)) m.delete(k);
+  }
+}
+
 export function brokenFilter(query: string): boolean {
   return query.split('^').some((raw) => {
     const t = raw.replace(/^(?:NQ|OR(?!DERBY))/, '');

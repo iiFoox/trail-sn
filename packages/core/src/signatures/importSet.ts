@@ -33,14 +33,14 @@ export const importSet: Signature = (ctx) => {
       const src = stage && entry.source_field && entry.source_field in stage ? stage[entry.source_field] ?? '' : undefined;
       const nv = ctx.audit.newvalue ?? '';
       if (src !== undefined && !script) {
-        if (sameVal(src, nv)) facts.push(fact('sets_same_value', 'sys_import_set_row', `a linha importada trouxe "${src}"`));
+        if (sameVal(src, nv, 'sent')) facts.push(fact('sets_same_value', 'sys_import_set_row', `a linha importada trouxe "${src}"`));
         else facts.push(fact('sets_other_value', 'sys_import_set_row', `a linha importada trouxe "${src}", não "${nv}": algo no servidor mudou o valor ao gravar`));
       }
     } else if (script) {
       facts.push(fact('references_field', 'sys_transform_script', script.when === 'map' ? `o script do transform map grava "${f}"` : `o script ${script.when} do transform map grava "${f}"`));
       // O script grava valores fixos e nenhum é o valor que ficou: não foi ele (ex.: só grava para outra categoria).
       const lits = assignedLiterals(script.script, f);
-      if (lits && lits.length && !lits.some((x) => sameVal(x, ctx.audit.newvalue ?? ''))) facts.push(fact('sets_other_value', 'sys_transform_script', `o script grava ${lits.map((x) => `"${x}"`).join(', ')}, não "${ctx.audit.newvalue ?? ''}"`));
+      if (lits && lits.length && !lits.some((x) => sameVal(x, ctx.audit.newvalue ?? '', 'stored'))) facts.push(fact('sets_other_value', 'sys_transform_script', `o script grava ${lits.map((x) => `"${x}"`).join(', ')}, não "${ctx.audit.newvalue ?? ''}"`));
     } else if (ctx.traces.transformMapsLoaded) {
       facts.push(fact('no_step_writes_field', 'sys_transform_entry', `o transform map não grava "${f}" (nem por mapeamento nem por script); outra regra reagiu à importação`));
     }

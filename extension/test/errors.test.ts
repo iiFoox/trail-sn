@@ -14,6 +14,9 @@ describe('erros em linguagem simples', () => {
     expect(errorKind(undefined)).toBe('other');
     expect(errorKind('HTTP 401 Unauthorized')).toBe('session');
     expect(errorKind('HTTP 403 Forbidden')).toBe('notFound');
+    // Revisão 1.4.9: 401 ao ler o registro é sessão expirada, e análise interrompida tem texto próprio.
+    expect(errorKind('Record unavailable: the instance did not answer (HTTP 401)')).toBe('session');
+    expect(errorKind('Analysis interrupted: the extension worker restarted')).toBe('interrupted');
   });
 
   it('devolve o texto do i18n no idioma pedido; registro indisponível pede para tentar de novo', () => {

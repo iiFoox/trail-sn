@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import '../shared/ui.css';
-import { bootPage, getPrefs, applyTheme, savePrefs, type Prefs } from '../shared/prefs';
+import { bootPage, getPrefs, applyMotion, applyTheme, savePrefs, type Prefs } from '../shared/prefs';
 import { t } from '../shared/i18n';
 import { Glyph, TrailMark } from '../shared/icons';
 import { connectableOrigin, listInstances, type InstanceSettings } from '../shared/instances';
@@ -23,11 +23,26 @@ function Options() {
     const next = { ...prefs, [k]: v };
     setPrefs(next);
     if (k === 'theme') applyTheme(v as Prefs['theme']);
+    if (k === 'motion') applyMotion(v as boolean);
     if (isDemo) return;
     void savePrefs({ [k]: v }).then(() => { if (k === 'lang') location.reload(); });
   };
-  const refresh = () => void listInstances().then(setList).catch(() => setList([]));
-  useEffect(refresh, []);
+  // Permissão do navegador por instância: a lista vem das preferências sincronizadas, e a permissão pode ter sido
+  // retirada em edge://extensions (ou a instância veio de outro dispositivo). Sem conferir, aparecia "Conectada".
+  const [granted, setGranted] = useState<Record<string, boolean>>({});
+  const refresh = () => void listInstances().then(async (l) => {
+    setList(l);
+    if (isDemo) return;
+    const g: Record<string, boolean> = {};
+    for (const i of l) g[i.origin] = await chrome.permissions.contains({ origins: [`${i.origin}/*`] }).catch(() => false);
+    setGranted(g);
+  }).catch(() => setList([]));
+  useEffect(() => {
+    refresh();
+    if (isDemo || !chrome.permissions?.onAdded) return;
+    // A página de opções vive até ser fechada: os ouvintes ficam com ela.
+    chrome.permissions.onAdded.addListener(refresh); chrome.permissions.onRemoved.addListener(refresh);
+  }, []);
 
   return (
     <>
@@ -40,6 +55,9 @@ function Options() {
           <div class="pref-row"><b>{s.panelMode}</b><div><Seg k="panelMode" value={prefs.panelMode} onPick={pick} options={[['float', s.panelFloat], ['side', s.panelSide], ['window', s.panelWindow]]} /><div class="muted small" style="margin-top:6px">{s.panelModeHint}</div></div></div>
           <div class="pref-row"><b>{s.showIcons}</b><div><Seg k="showIcons" value={prefs.showIcons} onPick={pick} options={[[true, s.iconsOn], [false, s.iconsOff]]} /><div class="muted small" style="margin-top:6px">{s.shortcut}: <kbd>Alt+Shift+T</kbd> · {s.shortcutHint}</div><div class="muted small" style="margin-top:4px">{s.keysHint}</div></div></div>
           <div class="pref-row"><b>{s.showBubble}</b><Seg k="showBubble" value={prefs.showBubble} onPick={pick} options={[[true, s.iconsOn], [false, s.iconsOff]]} /></div>
+          {/* Animações e o atalho do painel só existiam na folha de Configurações do painel, e "Todas as opções" trazia para cá. */}
+          <div class="pref-row"><b>{s.stMotion}</b><div><Seg k="motion" value={prefs.motion} onPick={pick} options={[[true, s.motionOn], [false, s.motionOff]]} /><div class="muted small" style="margin-top:6px">{s.stMotionHint}</div></div></div>
+          <div class="pref-row"><b>{s.panelKeyRow}</b><div><kbd>{prefs.panelKey || s.stKeyNone}</kbd><div class="muted small" style="margin-top:6px">{s.panelKeyWhere}</div></div></div>
           <div class="pref-row"><b>{s.advancedMode}</b><div><Seg k="advanced" value={prefs.advanced} onPick={pick} options={[[false, s.advancedOff], [true, s.advancedOn]]} /><div class="muted small" style="margin-top:6px">{s.advancedModeHint}</div></div></div>
         </div>
         <h2>{s.instancesTitle}</h2>
@@ -49,7 +67,13 @@ function Options() {
             {list.map((i) => (
               <li>
                 <span class="ev-icon">{Glyph.plug}</span>
-                <div class="grow"><code>{i.origin}</code><div class="muted small">{s.enabledOn} {new Date(i.enabledAt).toLocaleString()}</div></div>
+                <div class="grow"><code>{i.origin}</code>
+                  {granted[i.origin] === false
+                    ? <div class="small" style="color:var(--warn)">{s.instNoPermission}</div>
+                    : <div class="muted small">{s.enabledOn} {new Date(i.enabledAt).toLocaleString(prefs.lang === 'en' ? 'en-US' : 'pt-BR')}</div>}
+                </div>
+                {/* O pedido de permissão sai direto do clique (gesto do usuário), antes de qualquer await. */}
+                {granted[i.origin] === false && <button class="btn sm primary" onClick={() => void chrome.permissions.request({ origins: [`${i.origin}/*`] }).then(async (ok) => { if (ok) await send({ type: 'activate', origin: i.origin }); refresh(); }, () => refresh())}>{Glyph.plug} {s.instReconnect}</button>}
                 <button class="btn sm" onClick={() => send({ type: 'clear-cache', origin: i.origin })}>{Glyph.refresh} {s.clearCache}</button>
                 <button class="btn sm" onClick={async () => { await send({ type: 'deactivate', origin: i.origin }); await chrome.permissions.remove({ origins: [`${i.origin}/*`] }).catch(() => undefined); refresh(); }}>{s.deactivate}</button>
               </li>
@@ -101,7 +125,8 @@ function Diagnostics({ origins }: { origins: string[] }) {
   const [probe, setProbe] = useState<ProbeResult>();
   const [access, setAccess] = useState<AccessReport>();
   const [busy, setBusy] = useState(false);
-  const run = async <T,>(f: () => Promise<T>, set: (v: T) => void) => { setBusy(true); try { set(await f()); } finally { setBusy(false); } };
+  // Só resposta válida entra: um { error } do worker quebrava a página ao desenhar (steps e states não existem nele).
+  const run = async <T,>(f: () => Promise<T>, set: (v: T) => void) => { setBusy(true); try { const v = await f(); if (v && typeof v === 'object' && !('error' in v)) set(v); } catch { /* fica como estava */ } finally { setBusy(false); } };
   return (
     <details class="card flat diag">
       <summary><h2 style="margin:0">{s.diagTitle}</h2><span class="muted small">{s.diagHint}</span></summary>
@@ -110,13 +135,13 @@ function Diagnostics({ origins }: { origins: string[] }) {
         <div><b>{s.probe}</b><p class="muted small">{s.probeExplain}</p></div>
         <button class="btn sm" disabled={busy} onClick={() => run(() => send<ProbeResult>({ type: 'probe-auth', origin }), setProbe)}>{Glyph.shield} {s.run}</button>
       </div>
-      {probe && <table class="simple">{probe.steps.map((st) => <tr><td style="width:18px">{st.ok ? '✅' : '❌'}</td><td>{s.probeStep[st.step] ?? st.step}</td><td><code>{st.step === 'htmlTokenMissing' ? s.probeMissing : String(st.status)}</code></td></tr>)}</table>}
+      {probe?.steps && <table class="simple">{probe.steps.map((st) => <tr><td style="width:18px">{st.ok ? '✅' : '❌'}</td><td>{s.probeStep[st.step] ?? st.step}</td><td><code>{st.step === 'htmlTokenMissing' ? s.probeMissing : String(st.status)}</code></td></tr>)}</table>}
       {probe && <p class="muted small">{s.probeConclusion[probe.conclusion] ?? probe.conclusion}</p>}
       <div class="diag-row">
         <div><b>{s.checkAccess}</b><p class="muted small">{s.accessExplain}</p></div>
         <button class="btn sm" disabled={busy} onClick={() => run(() => send<AccessReport>({ type: 'check-access', origin, force: true }), setAccess)}>{Glyph.refresh} {s.run}</button>
       </div>
-      {access && <div><b>{s.accessLevel[access.level]}</b><div class="access-grid" style="margin-top:8px">{Object.entries(access.states).map(([k, v]) => <><code>{k}</code><span class={`state ${v}`}>{s.state[v] ?? v}</span></>)}</div></div>}
+      {access?.states && <div><b>{s.accessLevel[access.level]}</b><div class="access-grid" style="margin-top:8px">{Object.entries(access.states).map(([k, v]) => <><code>{k}</code><span class={`state ${v}`}>{s.state[v] ?? v}</span></>)}</div></div>}
     </details>
   );
 }

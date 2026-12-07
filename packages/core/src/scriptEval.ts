@@ -84,9 +84,70 @@ export const skipWs = (m: string, i: number) => { while (i < m.length && /\s/.te
 
 // ---------------------------------------------------------------- onde o campo é gravado
 
-export function writesOf(script: string | undefined, field: string): WriteScan | undefined {
+/** Identificador que termina logo antes de `end` (pulando espaços), se não for propriedade de outro objeto (`a.gr`). */
+function identBefore(m: string, end: number): string | undefined {
+  let j = end;
+  while (j > 0 && /\s/.test(m[j - 1]!)) j--;
+  let i = j;
+  while (i > 0 && /[\w$]/.test(m[i - 1]!)) i--;
+  if (i === j || /[0-9]/.test(m[i]!)) return undefined;
+  let k = i;
+  while (k > 0 && /\s/.test(m[k - 1]!)) k--;
+  return m[k - 1] === '.' ? undefined : m.slice(i, j);
+}
+
+/** Quem recebe a gravação que começa em `at`: o `gr` de `gr.campo = ...` e de `gr.setValue('campo', ...)`. */
+export function receiverAt(m: string, at: number): string | undefined {
+  if (m[at] === '.') return identBefore(m, at);
+  // setValue( depois de um ponto: `gr.setValue(`. Solto (função própria), não há quem receba.
+  let j = at;
+  while (j > 0 && /\s/.test(m[j - 1]!)) j--;
+  return m[j - 1] === '.' ? identBefore(m, j - 1) : undefined;
+}
+
+/**
+ * Variáveis do script que são, com certeza, um GlideRecord de OUTRA tabela: só recebem `new GlideRecord('<tabela>')`
+ * com tabela fora de `tables` (a tabela do registro e as tabelas-mãe). Gravar nelas não é gravar no registro atual:
+ * numa regra de incident, `var gr = new GlideRecord('task_sla'); gr.setValue('state', 3)` saía como "grava state = 3"
+ * (revisão de 06/12/2026).
+ *
+ * Na dúvida a variável fica de fora, e a gravação continua contando: parâmetro de função, variável que também recebe
+ * outra coisa, tabela que vem de uma variável, ou `gr.get(current.sys_id)` (reabre o próprio registro, como no F1-SEQ,
+ * ainda que por uma tabela-filha que não conhecemos). Sem `tables`, nenhuma variável é descartada.
+ */
+export function foreignRecordVars(script: string, tables: string[] | undefined, m: string = mask(script)): Set<string> {
+  const out = new Set<string>();
+  if (!tables?.length) return out;
+  const opened = new Map<string, { tables: Set<string>; count: number }>();
+  // No texto original (o nome da tabela fica entre aspas), descartando o que estiver dentro de texto ou comentário.
+  for (const g of script.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*new\s+(?:global\.)?GlideRecord(?:Secure)?\s*\(\s*(['"])([a-z0-9_]+)\2\s*\)/g)) {
+    if (m[g.index] !== script[g.index]) continue;
+    const cur = opened.get(g[1]!) ?? { tables: new Set<string>(), count: 0 };
+    cur.tables.add(g[3]!); cur.count++;
+    opened.set(g[1]!, cur);
+  }
+  if (!opened.size) return out;
+  const params = new Set<string>();
+  for (const g of m.matchAll(/\b(?:function\b[^(]*|catch\s*)\(([^)]*)\)/g)) for (const p of (g[1] ?? '').split(',')) params.add(p.trim());
+  for (const [name, o] of opened) {
+    if (params.has(name) || [...o.tables].some((t) => tables.includes(t))) continue;
+    const id = name.replace(/\$/g, '\\$');
+    const assigned = (m.match(new RegExp(`(?<![\\w$.])${id}\\s*=(?!=)`, 'g')) ?? []).length;
+    if (assigned !== o.count) continue;
+    if (new RegExp(`(?<![\\w$.])${id}\\s*\\.\\s*get\\s*\\([^)]*\\bcurrent\\b`).test(m)) continue;
+    out.add(name);
+  }
+  return out;
+}
+
+/**
+ * `tables`: a tabela do registro e as tabelas-mãe, quando quem chama sabe. Com elas, gravação num GlideRecord de outra
+ * tabela não conta como gravação no registro atual (ver `foreignRecordVars`).
+ */
+export function writesOf(script: string | undefined, field: string, tables?: string[]): WriteScan | undefined {
   if (!script) return undefined;
   const m = mask(script);
+  const foreign = foreignRecordVars(script, tables, m);
   const f = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Escopos abertos: cada `{` empilha as condições que valem dentro dele.
   type Frame = { close: number; guards: Guard[]; early: Guard[] };
@@ -152,7 +213,12 @@ export function writesOf(script: string | undefined, field: string): WriteScan |
   const marks: { at: number; kind: 'w' | 'v'; mt: RegExpExecArray }[] = [];
   let a: RegExpExecArray | null;
   // Procura no texto original (o nome do campo fica dentro de aspas em setValue) e descarta o que estiver dentro de string ou comentário.
-  while ((a = assignRe.exec(script))) if (m[a.index] === script[a.index]) marks.push({ at: a.index, kind: 'w', mt: a });
+  while ((a = assignRe.exec(script))) {
+    if (m[a.index] !== script[a.index]) continue;
+    // Gravação num GlideRecord de outra tabela: não é o registro atual.
+    if (foreign.size && foreign.has(receiverAt(m, a.index) ?? '')) continue;
+    marks.push({ at: a.index, kind: 'w', mt: a });
+  }
   while ((a = varRe.exec(m))) marks.push({ at: a.index, kind: 'v', mt: a });
   marks.sort((x, y) => x.at - y.at);
 
@@ -234,7 +300,8 @@ export function evalExpr(expr: string, env: Env): Val {
   if (v !== U) return v;
   // Trecho que não sabemos avaliar (ex.: `new TableUtils(...)`, plugins): uma parte certa ainda decide a expressão inteira.
   // "a && b && c" é falsa se alguma parte for falsa; "a || b" é verdadeira se alguma parte for verdadeira.
-  for (const [op, decisive] of [['&&', false], ['||', true]] as const) {
+  // O `||` separa primeiro (tem precedência menor): em "a || b && c", um `c` falso não decide a expressão inteira.
+  for (const [op, decisive] of [['||', true], ['&&', false]] as const) {
     const parts = splitTop(expr, op);
     if (parts.length < 2) continue;
     for (const part of parts) { const x = evalExpr(part, env); if (x !== U && truthy(x) === decisive) return decisive; }
@@ -476,8 +543,8 @@ export interface ScriptVerdict {
 }
 
 /** Junta tudo: o script grava o campo? com que valor? as condições valem para este registro? */
-export function scriptVerdict(script: string | undefined, field: string, env: Env): ScriptVerdict | undefined {
-  const scan = writesOf(script, field);
+export function scriptVerdict(script: string | undefined, field: string, env: Env, tables?: string[]): ScriptVerdict | undefined {
+  const scan = writesOf(script, field, tables);
   if (!scan) return undefined;
   if (!scan.writes.length) return { writes: false, dynamic: scan.dynamic, reachable: scan.dynamic ? U : false, guardsTrue: false, values: [] };
   let anyUnknown = false; let anyTrue = false; let failed: string | undefined;

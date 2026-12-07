@@ -64,6 +64,11 @@ export function scriptFacts(ctx: ChangeContext, script: string | undefined, sour
   const env = envFor(ctx, opts);
   const nv = ctx.audit.newvalue ?? '';
   const out: Fact[] = [];
+  // Script do navegador (client script, UI policy) põe o valor no formulário, e é o formulário que envia: vale a folga
+  // de fuso. Regra do servidor grava o valor como ele fica guardado: data e hora comparam exatas.
+  const from = source === 'sys_script_client' || source === 'sys_ui_policy' ? 'sent' as const : 'stored' as const;
+  // Hierarquia da tabela: gravação num GlideRecord de outra tabela não é gravação neste registro.
+  const tables = ctx.meta.tables;
   let condDone = !!opts.hasCondition;
 
   // Campo Condition da BR (script de uma linha).
@@ -77,27 +82,27 @@ export function scriptFacts(ctx: ChangeContext, script: string | undefined, sour
   const tpl = parseFieldValues(opts.template);
   if (ctx.field in tpl) {
     const v = tpl[ctx.field]!;
-    out.push(sameVal(v, nv) ? fact('sets_same_value', source, `as ações da regra gravam "${v}"`) : fact('sets_other_value', source, `as ações da regra gravam "${v}", não "${nv}"`));
+    out.push(sameVal(v, nv, from) ? fact('sets_same_value', source, `as ações da regra gravam "${v}"`) : fact('sets_other_value', source, `as ações da regra gravam "${v}", não "${nv}"`));
     return out;
   }
 
-  const v = scriptVerdict(script, ctx.field, env);
+  const v = scriptVerdict(script, ctx.field, env, tables);
   if (!v) return out;
   if (!v.writes) {
     if (!v.dynamic) out.push(fact('reads_only', source, `o código cita "${ctx.field}" mas não grava nele`));
     return out;
   }
   if (v.reachable === false) return [...out.filter((f) => f.kind !== 'condition_true'), fact('condition_false', source, `o trecho que grava "${ctx.field}" depende de "${short(v.failed ?? '')}", que não vale nesta gravação`)];
-  const scan = writesOf(script, ctx.field);
+  const scan = writesOf(script, ctx.field, tables);
   const guarded = !!scan?.writes.some((w) => w.guards.length);
   if (v.guardsTrue && guarded && !condDone) out.push(fact('condition_true', source, 'a condição do trecho que grava o campo vale nesta gravação'));
   const known = v.values.filter((x): x is string => x !== undefined);
-  if (known.some((x) => sameVal(x, nv))) out.push(fact('sets_same_value', source, `o código grava "${nv}" neste campo`));
+  if (known.some((x) => sameVal(x, nv, from))) out.push(fact('sets_same_value', source, `o código grava "${nv}" neste campo`));
   else if (known.length && known.length === v.values.length) out.push(fact('sets_other_value', source, `o código grava ${known.map((x) => `"${short(x, 40)}"`).join(', ')}, não "${short(nv, 40)}"`));
   else if (!known.length) {
     // Expressão que não calculamos: cai no reconhecimento de literais (compatível com a versão anterior).
     const lits = assignedLiterals(script, ctx.field);
-    if (lits && !lits.some((x) => sameVal(x, nv))) out.push(fact('sets_other_value', source, `o código grava ${lits.map((x) => `"${x}"`).join(', ')}, não "${nv}"`));
+    if (lits && !lits.some((x) => sameVal(x, nv, from))) out.push(fact('sets_other_value', source, `o código grava ${lits.map((x) => `"${x}"`).join(', ')}, não "${nv}"`));
   }
   return out;
 }

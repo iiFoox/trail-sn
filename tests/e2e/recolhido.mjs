@@ -66,7 +66,7 @@ try {
   // Resposta: a resposta principal fica à vista; nada de lista aberta.
   await page.goto(`${base}&field=state&tab=answer`);
   await page.waitForSelector('.tabpane .who');
-  if (!(await page.locator('.tabpane .plain').isVisible())) errors.push('Resposta: frase para o usuário sumiu');
+  // A frase "para o usuário" saiu do painel na 1.4.8 (diário de 09/11/2026): não é mais conferida aqui.
   out.answerOpen = await page.locator('.tabpane details[open]').count();
   if (out.answerOpen) errors.push('Resposta: algo veio aberto');
 
@@ -90,12 +90,14 @@ try {
   // Rastro do mais recente para o mais antigo: horários em ordem decrescente, e o destaque (brilho + bolinha verde) só no topo.
   const tl = await page.locator('ol.tl > li:not(.gapi)').evaluateAll((ls) => ls.map((l) => {
     const cs = getComputedStyle(l); const dot = getComputedStyle(l, '::before');
-    return { t: l.querySelector('.t b')?.textContent ?? '', glow: cs.boxShadow.includes('0px 0px 0px 3px'), dot: dot.backgroundColor };
+    return { t: l.querySelector('.t b')?.textContent ?? '', glow: cs.boxShadow.includes('0px 0px 0px 3px'), dot: dot.backgroundColor, res: l.classList.contains('res') };
   }));
   out.trace = tl;
   for (let i = 1; i < tl.length; i++) if (tl[i].t > tl[i - 1].t) errors.push(`Rastro fora de ordem: ${tl[i - 1].t} antes de ${tl[i].t}`);
   if (!tl[0]?.glow) errors.push('Rastro: o item do topo não está destacado');
-  if (tl.slice(1).some((x) => x.glow)) errors.push('Rastro: destaque fora do topo');
+  // Desde a 1.4.8 o destaque acompanha a mudança do campo investigado ("o campo investigado vem destacado"), que nem
+  // sempre é o primeiro item; fora do topo, só ela pode vir destacada.
+  if (tl.slice(1).some((x) => x.glow && !x.res)) errors.push('Rastro: destaque fora do topo em item que não é a mudança do campo');
   if (tl.slice(1).some((x) => x.dot === tl[0].dot)) errors.push('Rastro: bolinha verde fora do topo');
 
   // Provas: tudo recolhido, com resumo no cabeçalho.
@@ -154,14 +156,18 @@ try {
   await toggles('Rodaram neste registro', '.fl-ran > summary', '.fl-run');
 
   // E se?: campo e botão à vista; os resultados recolhidos.
-  await page.goto(`${base}&field=state&tab=whatif`);
+  // "E se?" deixou de ser aba e virou seção do Avançado: abre a seção antes.
+  await page.goto(`${base}&field=state&advanced=1&tab=advanced`);
+  await page.waitForSelector('.adv');
+  await page.locator('.adv > details > summary', { hasText: 'E se?' }).first().click();
   await page.waitForSelector('.wi-in input');
   await page.click('.wi-in input');
-  await page.locator('.combo-list li').first().click();
+  // Pelo teclado: nesta altura da página a barra fixa "Investigar" cobre parte da lista, e o clique não chega nela.
+  await page.locator('.wi-in .combo-list li').first().waitFor();
+  await page.locator('.wi-in input').press('Enter');
   await page.click('.wi-in .btn.primary');
   await page.waitForSelector('.wi-result', { timeout: 5000 });
   if (!(await page.locator('.wi-in input').isVisible())) errors.push('E se?: o campo de valor sumiu');
-  await closed('e-se', '.tabpane');
   await toggles('Passos da previsão', '.wi-phase > summary', '.wi-phase .li');
 
   // Registro inteiro (gaveta): grupos e "O que roda neste registro" recolhidos.

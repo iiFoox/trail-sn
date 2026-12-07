@@ -59,12 +59,13 @@ describe('onde o script grava', () => {
 import { sameVal } from '../src/util';
 describe('mesmo valor', () => {
   it('booleanos e data/hora em outro fuso', () => {
-    expect(sameVal('true', '1')).toBe(true);
-    expect(sameVal('false', '0')).toBe(true);
-    expect(sameVal('1', '0')).toBe(false);
-    expect(sameVal('2026-12-01 10:00:00', '2026-12-01 18:00:00')).toBe(true);
-    expect(sameVal('2026-12-01 10:00:00', '2026-12-01 18:00:07')).toBe(false);
-    expect(sameVal('2026-12-01 10:00:00', '2026-12-03 10:00:00')).toBe(false);
+    expect(sameVal('true', '1', 'stored')).toBe(true);
+    expect(sameVal('false', '0', 'stored')).toBe(true);
+    expect(sameVal('1', '0', 'stored')).toBe(false);
+    // Folga de fuso: só quando um dos lados veio do formulário ('sent'); ver revisao149b.test.ts.
+    expect(sameVal('2026-12-01 10:00:00', '2026-12-01 18:00:00', 'sent')).toBe(true);
+    expect(sameVal('2026-12-01 10:00:00', '2026-12-01 18:00:07', 'sent')).toBe(false);
+    expect(sameVal('2026-12-01 10:00:00', '2026-12-03 10:00:00', 'sent')).toBe(false);
   });
 });
 
@@ -81,8 +82,8 @@ describe('identidade do registro e da sessão', () => {
 
 describe('campo HTML', () => {
   it('texto gravado pelo script = <p>texto</p> guardado pelo editor', () => {
-    expect(sameVal('Possível falha DNS', '<p>Possível falha DNS</p>')).toBe(true);
-    expect(sameVal('outra coisa', '<p>Possível falha DNS</p>')).toBe(false);
+    expect(sameVal('Possível falha DNS', '<p>Possível falha DNS</p>', 'stored')).toBe(true);
+    expect(sameVal('outra coisa', '<p>Possível falha DNS</p>', 'stored')).toBe(false);
   });
 });
 

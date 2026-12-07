@@ -1,6 +1,6 @@
 import type { AccessReport } from '@trail/core';
 import { useEffect, useState } from 'preact/hooks';
-import { DEMO_ORIGIN } from '../shared/demo';
+import { DEMO_ORIGIN } from '../shared/demoOrigin';
 import { fmt, t } from '../shared/i18n';
 import { applyTheme, getPrefs, loadPrefs, resolvedTheme, savePrefs } from '../shared/prefs';
 import { Glyph, TrailMark } from '../shared/icons';
@@ -46,14 +46,20 @@ export function App() {
           on = true;
         }
         setEnabled(on);
-        if (on) setAccess(await send<AccessReport>({ type: 'check-access', origin: o, force: false }));
+        if (on) takeAccess(await send<AccessReport>({ type: 'check-access', origin: o, force: false }).catch(() => undefined));
       } catch { /* chrome:// */ }
     })();
   }, []);
 
   // Chamado direto no clique, sem mensagem ao worker: no Edge o gesto do usuário não sobrevive ao vai e vem.
+  // Resposta que não é um relatório (erro do worker) não pode virar "seus papéis não deixam ler": fica dito que não deu.
+  const [accessFailed, setAccessFailed] = useState(false);
+  const takeAccess = (r: AccessReport | undefined) => { const ok = !!r && typeof (r as { level?: unknown }).level === 'string'; setAccessFailed(!ok); setAccess(ok ? r : undefined); };
   const openSide = () => {
     if (isDemo) return;
+    // "Abrir painel" segue onde a pessoa escolheu abrir (na página ou janela); só o lateral precisa do gesto daqui.
+    const mode = getPrefs().panelMode;
+    if (mode !== 'side') { void send({ type: 'open-panel', mode, ...(tabId !== undefined ? { tabId } : {}) }).then(() => window.close(), () => undefined); return; }
     if (tabId !== undefined) {
       chrome.sidePanel.open({ tabId }).then(() => window.close(), () => void send({ type: 'open-panel', mode: 'side' }));
     } else void send({ type: 'open-panel', mode: 'side' });
@@ -67,7 +73,7 @@ export function App() {
     await send({ type: 'activate', origin });
     setEnabled(true);
     if (tabId !== undefined) await chrome.tabs.sendMessage(tabId, { type: 'float-open', tabId }, { frameId: 0 }).catch(() => undefined);
-    setAccess(await send<AccessReport>({ type: 'check-access', origin, force: false }));
+    takeAccess(await send<AccessReport>({ type: 'check-access', origin, force: false }).catch(() => undefined));
   };
   const disconnect = async () => {
     await send({ type: 'deactivate', origin });
@@ -105,7 +111,7 @@ export function App() {
                 <span class="sdot" />
                 <div>
                   <b>{s.connected}</b>
-                  <div class="small">{!access ? s.checking : access.level === 'full' ? s.accessFullHint : access.level === 'partial' ? (access.denied.length ? fmt(s.accessPartialHint, { what: denied }) : s.accessSlowTitle) : s.accessNoneHint}</div>
+                  <div class="small">{!access ? (accessFailed ? s.accessUnknown : s.checking) : access.level === 'full' ? s.accessFullHint : access.level === 'partial' ? (access.denied.length ? fmt(s.accessPartialHint, { what: denied }) : s.accessSlowTitle) : s.accessNoneHint}</div>
                 </div>
               </div>
               <button class="sw" role="switch" aria-checked={icons} onClick={toggleIcons}>

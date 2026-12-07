@@ -9,6 +9,7 @@ import { getPrefs } from '../shared/prefs';
 import { ErrorMsg } from './ErrorMsg';
 import { Fold } from './Fold';
 import { Missing } from './Missing';
+import { et } from '../shared/engineText';
 
 const P = t(getPrefs().lang).p;
 const isDemo = new URLSearchParams(location.search).has('demo');
@@ -46,7 +47,7 @@ export function FieldMapBox({ r, origin, field }: { r: Investigation; origin: st
                   <span class="ck" title={i.kind}>{typeGlyph[i.kind] ?? Glyph.check}</span>
                   <div class="grow">
                     <div>{i.sysId ? <a href={recordLink(origin, i.table, i.sysId)} target="_blank" rel="noreferrer">{i.name}</a> : i.name}{i.order && i.lane !== 'other' && i.lane !== 'client' ? <span class="muted small"> · order {i.order}</span> : null}{i.on && i.on !== r.target.table ? <span class="muted small"> · {i.on}</span> : null}</div>
-                    <div class="det">{P.fmWhen}: {i.when}{i.values.length ? ` · ${P.fmWrites}: ${i.values.slice(0, 4).join(', ')}` : ''}</div>
+                    <div class="det">{P.fmWhen}: {et(i.when)}{i.values.length ? ` · ${P.fmWrites}: ${i.values.slice(0, 4).join(', ')}` : ''}</div>
                   </div>
                 </div>
               ))}

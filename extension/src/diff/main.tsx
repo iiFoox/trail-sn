@@ -21,15 +21,16 @@ type Payload = { title: string; sub: string; oldText: string; newText: string };
 /** Janela larga com a diferença lado a lado; o painel deixa o conteúdo na sessão e passa a chave pela URL. */
 function DiffPage() {
   const [d, setD] = useState<Payload>();
+  const [gone, setGone] = useState(false);
   useEffect(() => {
     const k = new URLSearchParams(location.search).get('k') ?? '';
-    void chrome.storage.session.get(k).then((o) => { setD(o[k] as Payload | undefined); document.title = `Trail · ${(o[k] as Payload | undefined)?.title ?? ''}`; });
+    void chrome.storage.session.get(k).then((o) => { const p = o[k] as Partial<Payload> | undefined; if (typeof p?.oldText !== 'string' || typeof p?.newText !== 'string') { setGone(true); return; } setD(o[k] as Payload | undefined); document.title = `Trail · ${(o[k] as Payload | undefined)?.title ?? ''}`; });
   }, []);
   return (
     <>
       {!embed && <header class="topbar"><div class="brand"><span class="mark"><TrailMark /></span>Trail</div>{d && <span class="host">{d.title} · {d.sub}</span>}</header>}
       <main class="wrap wide">
-        {d ? <DiffView split oldText={d.oldText} newText={d.newText} labels={{ onlyChanges: P.diffOnly, whole: P.diffWhole, same: P.diffSame, added: P.diffAdded, removed: P.diffRemoved, before: P.diffBefore, after: P.diffAfter }} /> : <div class="muted">…</div>}
+        {d ? <DiffView split oldText={d.oldText} newText={d.newText} labels={{ onlyChanges: P.diffOnly, whole: P.diffWhole, same: P.diffSame, added: P.diffAdded, removed: P.diffRemoved, before: P.diffBefore, after: P.diffAfter }} /> : <div class="muted">{gone ? t(getPrefs().lang).handoffGone : '…'}</div>}
       </main>
     </>
   );

@@ -10,6 +10,92 @@ Convenções:
 
 ---
 
+## 2026-12-06 — 1.4.9: correções da revisão de bugs, UX e QA (Claude)
+
+Revisão completa da 1.4.8 (leitura do código e painel em modo demo) e correção do que dava para corrigir com segurança sem instância. Branch `fix/1.4.9-revisao`, a partir de `feat/1.4.8-log-transacoes`. **Sem commit e sem push:** aguardando o dono. Depois das correções, teste na PDI com a extensão carregada (bloco "Teste na PDI" abaixo), que achou mais três problemas, também corrigidos.
+
+- **Motor:**
+  - auditoria do campo pedida das linhas mais recentes para as mais antigas (`ORDERBYDESC`) e reordenada no cliente; acima de 1000 linhas o resultado traz `auditTruncated` e o painel avisa. Antes vinham as 1000 mais antigas e as "últimas mudanças" eram velhas;
+  - linha do tempo: as transações buscadas são as das 10 janelas mais recentes (eram as 10 mais antigas entre as 30 gravações mais novas); auditoria sem resposta (prazo, 500) entra em `missing` em vez de sair como linha do tempo vazia;
+  - `evalExpr`: `a || b && c` separa primeiro pelo `||`; um `c` falso não torna a expressão falsa;
+  - 401 ao ler o registro vira `Record unavailable … (HTTP 401)` e o painel mostra "sessão expirou" (era "não encontrado").
+- **Service worker:**
+  - análise que ficou "rodando" de antes do início do worker vira erro "A análise foi interrompida", com "Tentar de novo" (lote: itens pendentes viram erro);
+  - desconectar e perder a permissão apagam token, idioma, fuso, sondagem, retenção, metadados e estados das abas da instância;
+  - content script só fala da própria instância em todos os pedidos (antes só no `context`) e não liga, desliga nem compara instâncias; usuário digitado em "quem enxerga" é conferido;
+  - relatório de acesso "sem acesso" vale 3 min (sondagem feita na tela de login ficava a sessão inteira);
+  - menu "Trail" com preferência de painel lateral: `sidePanel.open` sem `await` antes; se o gesto se perder, abre na página;
+  - `syncRegistrations` não aborta com uma origem inválida.
+- **Página:**
+  - Workspace com mais de um segmento na URL e com sub-aba (vale o último par `record/<tabela>/<id>`);
+  - Esc não fecha o painel quando o foco está num campo dentro de shadow DOM;
+  - painel aberto pela bolinha usa o tema das preferências;
+  - painel que não carregou em 6 s fecha gravando o estado (antes reabria a janela a cada página);
+  - contexto vindo do mundo da página só passa com tabela em nome técnico e textos curtos;
+  - **achado na PDI:** Esc nunca fechava o painel no formulário clássico, porque a página do ServiceNow mantém um `div.sn-light-box.modal` com `aria-modal="true"` escondido; agora só diálogo visível impede o Esc;
+  - **achado na PDI:** no Workspace desta versão o rótulo do campo fica um nível abaixo do componente (dentro de `now-input` / `now-textarea`), e nenhum campo ganhava ícone; a busca do rótulo desce os shadow roots do próprio campo, e a rolagem (`wheel`) também dispara a varredura, porque os campos de baixo são montados ao rolar;
+  - **achado na PDI:** página de lista (`incident_list.do`) publicava a tabela `incident_list`; agora `incident`.
+- **Painel:**
+  - busca manual: aceita "Incident" e "Short description" (vira nome técnico), valida antes de enviar, mostra o motivo quando não dá, Enter envia;
+  - erro da investigação com botão "Tentar de novo" (refaz o `pending`);
+  - "fontes sem acesso" e o pedido ao administrador contam só o que foi negado (prazo estourado não entra);
+  - setas ← → não trocam de aba com folha ou janela aberta, nem nos grupos de opções;
+  - foco de teclado visível nos controles com `all: unset`; Configurações recebe o foco ao abrir e devolve ao fechar; interruptores com nome;
+  - data de outro ano mostra o ano;
+  - relatório e diferença com chave que saiu da sessão mostram mensagem em vez de "…".
+- **Textos novos (pt e en):** `errInterrupted`, `manualBad`, `handoffGone`, `auditTruncated`.
+- **Testes:** 1216 passando no fim (70 novos; na primeira rodada, 12: 10 em `packages/core/test/revisao149.test.ts` e 2 em `extension/test/dataComAno.test.ts`; mais duas verificações em `errors.test.ts`). Typecheck e build OK. e2e: 12 de 12 suítes passam no fim (`content-workspace.mjs` ganhou o campo com rótulo um nível abaixo e `float.mjs` o diálogo escondido); as duas falhavam igual no código da 1.4.8 (testes desatualizados em relação às abas e ao que saiu na 1.4.8), e `advanced.mjs` foi atualizado nesta sessão. `recolhido.mjs` foi atualizado na terceira rodada.
+- **Teste na PDI (06/12, admin, Chromium do Playwright com a 1.4.9 carregada; o dono fez o login):** a PDI estava sem os registros [PT] antigos (os 441 casos de `cases.json` não existem mais nela). Dados criados pela Table API, todos `[PT] R149`: regra `[PT] R149 before impacto 2` (só age no registro `[PT] R149-BR`), `INC0010001` (`[PT] R149-BR`), `INC0010002` (`[PT] R149-MUITAS`, 300 gravações, 1204 linhas de auditoria) e `INC0010003` (`[PT] R149-TEMPO`, 13 gravações a 70 s). Ficaram na PDI.
+  - motor 1.4.8 × 1.4.9 no mesmo registro (bundle de regressão dos dois, na aba logada): em `INC0010002.category` a 1.4.8 mostra como última mudança `network → hardware` (o valor atual é `database`) e acusa 50 gravações sem auditoria; a 1.4.9 mostra `software → database` e nenhuma sem auditoria. Em `INC0010001.impact` as duas dão `br_before` com a regra certa;
+  - linha do tempo de `INC0010003` com 12 gravações: na 1.4.8 as 2 mais recentes saem `unknown`; na 1.4.9 as 10 mais recentes saem `api` (motor e pela extensão);
+  - pela extensão: 29 ícones no formulário clássico, 11 na lista, painel pelo ícone com o aviso de auditoria cortada, busca manual com "Incident" / "Impact" / número com espaços e Enter, entrada inválida ficando na gaveta, erro com "Tentar de novo" refazendo o pedido, Esc (dentro de campo não fecha, fora fecha), painel pela bolinha no tema claro, Workspace (SOW) com 25 campos com ícone depois de rolar e Esc dentro de campo sem fechar, URL de workspace com dois segmentos reconhecida, worker encerrado com análise "rodando" virando "A análise foi interrompida", desconectar apagando todas as chaves da instância e reconectar registrando os scripts, sessão encerrada mostrando "Sua sessão do ServiceNow expirou".
+- **Segunda rodada na PDI (06/12, Edge 158 de verdade, perfil temporário; o dono fez o login):**
+  - no Edge: 29 ícones no formulário, painel com o resultado certo, Esc fechando; menu de contexto com preferência "painel lateral" disparado sem gesto real caiu no plano B e abriu o painel na página (com gesto real não dá para automatizar);
+  - usuário sem admin (`pt.trail.r149.itil`, criado sem senha, papel `itil`, por personificação e voltando ao admin no fim): sem erro e sem mensagem vermelha; `sys_audit`, `sys_script` e `syslog_transaction` negadas e `list_history: unavailable` (registro sem history set), então o painel diz "Nenhuma mudança auditada" com as fontes sem leitura;
+  - **achado:** depois de trocar de usuário na mesma sessão do navegador, o painel seguia com o que guardou do anterior: "acesso completo" e a lista de regras de negócio lidas como admin apareciam para o `itil`. **E o token não muda na personificação** (o código supunha que mudava). Correção: o worker guarda o último token e usuário vistos por instância (`session-of:<origem>`); mudou um dos dois, apaga relatório de acesso, sondagem, retenção e metadados, e chama `forgetInstanceCaches` (novo, no `FetchRestClient`) para as recusas, o ui/meta e o histórico em memória. Conferido: `itil` passa a ver "sem acesso" e nenhuma regra; admin, logo depois, volta a "completo" sem lacunas. "Limpar cache" e desconectar também limpam esses caches em memória;
+  - fluxos normais com o build final, sem nenhum pedido recusado: "Analisar de novo", registro inteiro, lote pela lista, Workspace.
+- **Outros ajustes desta rodada:**
+  - client script de tabela pai só vale na filha com "Inherited" (`applies_extended`), em `fieldState`, `fieldMap`, `fieldDeps`, `preview`, `investigate`, `conflicts` e `automations` (`clientScriptsHere` em `util.ts`); resposta sem o campo continua valendo;
+  - janela do log de transações que volta com o limite cheio (200 linhas) põe a lacuna na resposta da mudança, em vez de sair calada;
+  - "Voltar para a lista de mudanças": investigação aberta de dentro de "Tudo que mudou" ou do lote guarda a lista (`back-to-batch`); conferido na PDI;
+  - busca manual aceita sys_id em maiúsculas;
+  - `tests/e2e/advanced.mjs` atualizado para as abas atuais (Versões no lugar de "E se?", que foi para o Avançado). `recolhido.mjs` continua desatualizado (frase "para o usuário", destaque do Rastro e "E se?" como aba).
+- **Terceira rodada (06/12, noite):**
+  - relatório (PDF) no mesmo fuso do painel: o fuso vai junto no `handoff` (antes saía no fuso do navegador);
+  - popup: "Abrir painel" segue a preferência (na página ou janela) e informa a aba da instância (aberto como aba, o painel ia para a aba do próprio popup); resposta de erro do worker vira "Não deu para verificar o acesso agora", e não "seus papéis não deixam ler";
+  - opções: resposta `{ error }` do worker não quebra mais o diagnóstico;
+  - metadados vencidos (`meta:`) saem da sessão quando o worker inicia; regras negadas não vão para o cache de metadados (a segunda investigação seguida perdia a lacuna "sys_script: sem acesso"; visto na PDI);
+  - singular e plural nos textos com contagem (`{n|prova|provas}` no `fmt`): provas, dias, chamadas, campos, linhas, gravações, mudanças, registros, regras, fatos, lacunas;
+  - `shared/engineText.ts`: as lacunas que o motor escreve em português saem em inglês na interface em inglês, e os estados das fontes viram palavra nas duas línguas ("sys_audit: sem acesso", "histórico do formulário: indisponível"). Os detalhes dos fatos (`facts[].detail`) continuam em português;
+  - `tests/e2e/recolhido.mjs` atualizado (frase "para o usuário" que saiu na 1.4.8, destaque do Rastro na mudança do campo, "E se?" dentro do Avançado): as 12 suítes e2e passam;
+  - conferido na PDI (Edge): fontes sem leitura em pt e en como `itil`, plural, popup abrindo o painel na aba da instância.
+- **Quarta rodada (06/12, fim da noite): o que restava da revisão.** O dono pediu para fechar tudo e decidir por ele o que estava marcado como "pede decisão". Três agentes em áreas separadas (motor, script da página, traduções) mais a integração.
+  - **Decisões tomadas (com o motivo):**
+    - ícones dos campos saem do Tab e do nome acessível do campo (`tabindex="-1"`, `aria-hidden`): são atalho de mouse; teclado e leitor de tela usam o painel (atalho e "Investigar"). Antes eram uma parada de Tab por campo e o leitor lia "Rótulo Por que mudou? (Rótulo)";
+    - linha do tempo só credita um job com vínculo: `JOB: ASYNC: <nome>` precisa ser regra assíncrona ativa da hierarquia (ou de `global`), e `JOB: <nome>` precisa ter o mesmo usuário da gravação. Medido na PDI: as transações `JOB: ASYNC` são criadas por `system`, não por quem disparou;
+    - folga de fuso em datas (até 14 h em múltiplos de 15 min) só vale quando um lado é valor enviado (formulário, importação, script de navegador); valor guardado contra valor guardado é exato;
+    - escrita em `GlideRecord` de tabela fora da hierarquia não conta como escrita no registro; `gr.get(current.sys_id)` na mesma tabela continua contando;
+    - regras de negócio de `global` entram, em consulta à parte (limite 200), para não empurrar as da tabela para fora do limite;
+    - **regra de exibição dita pelo dono:** nome de campo, valor e nome de regra aparecem como estão na instância, em qualquer língua do Trail; só as palavras do Trail acompanham a língua escolhida. Conferido na PDI: com o Trail em inglês, `short_description starts with "[PT] R149-BR"`;
+    - mantidos de propósito: acordeões fechados por padrão, boas-vindas por registro, auto-reload do `build.txt`, `reverse_if_false` de data policy, `web_accessible_resources` como está (`use_dynamic_url` é arriscado sem teste na loja).
+  - **Motor (43 testes novos em `revisao149b.test.ts`):** os itens acima; janela do log de transações cheia ganha duas buscas dirigidas (pelo sys_id na URL e pelo autor) antes de avisar; o prazo de cada consulta não conta mais o tempo na fila das 2 vagas (`QueryRequest.onGate`); fontes cortadas no limite e hierarquia sem resposta passam a aparecer no aviso de lista incompleta; herança de client script; rótulo de opção na língua do usuário; diferença de hora do dia dá a volta na meia-noite; chaves de template escapadas em `RegExp`; lote agrupa por tabela e sys_id; `batchCsv` aceita separador e formatador de hora; condições de `fieldMap`/`fieldDeps` na língua da interface (`lang`). Não coberto: `saveTiming` sem as regras de `global`; `findConflicts` e `fieldDeps.scriptEffects` sem o filtro de GlideRecord; a espera do 429 continua segurando a vaga (é o freio quando a instância pede `Retry-After`).
+  - **Script da página:** `ctx.frame` (`top`/`main`/`sub`); tamanho e lugar do painel guardados por instância (`trail.float:<origem>`) e reajustados ao encolher a janela; número do registro vem do `g_form` do próprio quadro; registro novo não publica sys_id (sem ícones); primeira decoração espera as preferências e o tooltip troca de língua; atalho ignora repetição e evento fabricado; atalho com o foco dentro do painel funciona e o foco entra e volta; janela de diferença limpa no descarte; `@media print` esconde ícones, bolinha e painel; ícones do Workspace voltam se o rótulo for redesenhado; token republicado ao voltar para a aba.
+  - **Worker e painel:** contexto de quadro `sub` não troca o registro da aba nem apaga o resultado; gravações do estado da aba em fila (`patchTab`); sessão do navegador cheia não prende mais a análise (`setTab` libera os metadados e tenta de novo); instância removida em outro dispositivo sai daqui também; "Cancelar" e tempo decorrido no carregador (`cancel-run`); Flows, Versões e Avançado ficam montados depois de visitados; degradê na barra de abas quando há mais abas; aba que não é ServiceNow não vira instância; opções mostram instância sem permissão com "Reconectar", mais "Animações" e o atalho do painel; popup não carrega mais o demo; CSV no fuso do painel e com vírgula em inglês; aviso de lista incompleta com texto que serve para "não respondeu" e para "tem mais itens que o limite".
+  - **Traduções:** `engineText.ts` passou de 14 para 180 frases do motor (fatos, lacunas, motivos do "E se?", "quando roda"), cada uma com teste; os pontos da tela que mostravam o texto direto agora passam por `et()`.
+  - **PDI (Edge, build final):** 29 ícones e nenhuma parada de Tab neles; atalho abre com o foco no painel, de dentro devolve o foco ao campo, e volta; iframe de outro registro injetado na página não apagou o resultado; "Cancelar" no registro inteiro; largura do painel guardada (420 → 582) e restaurada depois de recarregar; `incident.do?sys_id=-1` sem ícones; timeline e investigações iguais às da rodada anterior; Workspace com 25 ícones e clique com resultado; admin → `itil` → admin com o acesso certo em cada um e sem mensagem vermelha.
+  - **A extensão pode derrubar a instância? (pergunta do dono):** não grava nada (só GET); não consulta a instância sozinha (abrir página só publica o contexto para o worker; não há sondagem periódica); no máximo 2 consultas por vez por instância, uma repetição em 429/502/503/504, lote de até 50 registros; cada consulta tem prazo. O pior caso realista é deixar lenta a sessão de quem está usando e somar carga de leitura nas tabelas de log. **Não medido, e vale conferir com o administrador antes de uso amplo em produção:** de qual fila de semáforos do nó saem as chamadas `/api/now` feitas com a sessão do navegador (se for a de integrações, muita gente analisando ao mesmo tempo disputa vaga com integrações), e o custo da busca `urlLIKE<sys_id>` no log de transações quando a auditoria é negada.
+- **Pacote:** `../trail-edge-1.4.9.zip` gerado com `tools/atualizar-extensao.sh` apontando `TRAIL_EXT_DIR` para uma pasta temporária; a pasta `../trail-extensao` carregada no navegador **não** foi atualizada.
+- **Em aberto:**
+  - não testado: menu de contexto com gesto real (painel lateral), Agent Workspace antigo (não está instalado na PDI), usuário sem admin com histórico do formulário disponível, leitor de tela de verdade, zoom diferente de 100% ao arrastar o painel, impressão da página;
+  - ficaram na PDI: os registros `[PT] R149` e o usuário `pt.trail.r149.itil`;
+  - no Chromium do Playwright, o auto-reload do `build.txt` desativa a extensão (`unsupportedDeveloperExtension`) até ligar o modo de desenvolvedor no perfil; no Workspace, anotações (`work_notes`, `comments`) continuam sem ícone;
+  - na linha do tempo só as 10 janelas mais recentes são consultadas: gravações mais antigas que isso seguem sem origem;
+  - commit, push e merge quando o dono aprovar; ficha da loja, notas da versão e site não foram atualizados;
+  - atualizar `advanced.mjs` e `recolhido.mjs`;
+  - achados da revisão que ficaram sem correção porque pedem decisão de produto ou teste em instância: limite de 200 linhas nas janelas do log de transações; atribuição a job por horário na linha do tempo; contexto por aba vindo de vários quadros; escrita em outro GlideRecord contada como escrita no registro; tolerância de datas; `reverse_if_false` de data policy (o código diz que é de propósito); regras em `global`; prazo de consulta contando a fila; uma parada de Tab por ícone; detalhes dos fatos em português na interface em inglês; largura e posição do painel flutuante que não persistem; a barra fixa "Investigar" cobrindo o fim da página.
+
+---
+
 ## 2026-11-09 — pacotes da 1.4.8 para a loja (Claude)
 
 - **Pacotes:** `trail-chrome-1.4.8.zip` 293.069 bytes e `trail-extensao-1.4.8.zip` 294.797 bytes, do build normal (`npm run build` + `tools/atualizar-extensao.sh`), com SHA-256 no README dos pacotes. Pacote da loja com `manifest.json` na raiz, sem mapas, sem `build.txt` e sem barra invertida nos caminhos. Manifest igual ao da 1.4.7 fora a versão: a atualização não pede permissão nova. Os zips da 1.4.7 saíram da pasta (ficam no histórico do git).

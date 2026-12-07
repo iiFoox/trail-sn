@@ -208,9 +208,11 @@ describe('Regras do campo (Quem grava + Quem depende)', () => {
     const r = await fieldRules(c, { table: 'incident', field: 'state' });
     expect(r.writers.map((w) => w.name)).toEqual(['Cliente', 'Grava estado', 'F']);
     expect(r.dependents.map((d) => d.name)).toEqual(['Lê estado', 'F']);
-    for (const t of ['sys_script', 'sys_script_client', 'sys_ui_policy', 'sys_hub_trigger_instance_v2', 'sys_hub_action_instance_v2', 'sys_ui_action', 'sys_script_include']) {
+    for (const t of ['sys_script_client', 'sys_ui_policy', 'sys_hub_trigger_instance_v2', 'sys_hub_action_instance_v2', 'sys_ui_action', 'sys_script_include']) {
       expect(c.log.filter((x) => x.table === t), t).toHaveLength(1);
     }
+    // sys_script: as regras da hierarquia e, à parte, as da pseudo-tabela global (revisão 1.4.9); cada consulta uma vez só.
+    expect(c.log.filter((x) => x.table === 'sys_script').map((x) => x.query).sort()).toEqual(['collection=global^active=true', 'collectionINincident,task^active=true']);
     expect(c.log.filter((x) => x.table === 'sys_db_object')).toHaveLength(2);
     // Script includes pelo nome dos que as regras chamam, nunca por conteúdo (M5: scriptLIKE<campo> trazia milhares).
     expect(c.log.find((x) => x.table === 'sys_script_include')?.query).toBe('active=true^nameINMeuUtil');

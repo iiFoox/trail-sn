@@ -1,11 +1,11 @@
 import { findConflicts } from './conflicts';
 import { detectPingPong } from './pingpong';
-import { documentation, fieldLabels, resolveDisplay } from './display';
-import type { QueryRequest, RestClient } from './client/RestClient';
+import { documentation, fieldLabels, languageRank, resolveDisplay } from './display';
+import type { QueryRequest, QueryResult, RestClient } from './client/RestClient';
 import { historyToAudit, mergeHistoryLines } from './history';
 import { scoreAll, THRESHOLDS } from './scoring';
 import { fieldsRead, writesOf } from './scriptEval';
-import { siCallsWithField } from './util';
+import { clientScriptsHere, siCallsWithField } from './util';
 import { chainField, fieldPair, normalizeValue, parseSubmit, type TxSubmit } from './txLog';
 import { runSignatures, type ChangeContext, type TableMeta, type Traces } from './signatures';
 import {
@@ -25,7 +25,7 @@ import {
 import { isSaveButton } from './signatures/uiAction';
 import { formSubmitOf } from './signatures/sameTransaction';
 import { decodeFlowValues, formSent, linkFields, otherRecordWrite, isBatchCall, isFormSubmitFor, isMultiUpdate, isRecordWrite, isWorkspaceAction, parseFieldValues, uiActionMatches, uiActionQuery, uiActionRef } from './util';
-import { conditionFields, inList, mergeWindows, refsField, shift, timedQuery, toMs, windowsFilter, withTimeout } from './util';
+import { conditionFields, GLOBAL_RULES_LIMIT, inList, mergeWindows, refsField, safeValue, shift, timedQuery, toMs, windowsFilter, withGlobalRules, withTimeout } from './util';
 
 /** Cache de metadados por tabela (hierarquia, BRs, script includes). A extensão guarda em chrome.storage.session. */
 export interface MetaCache {
@@ -34,6 +34,16 @@ export interface MetaCache {
 }
 
 export const noCache: MetaCache = { get: async () => undefined, set: async () => {} };
+/** Linhas do log de transações lidas por janela de mudança. */
+const TX_WINDOW_LIMIT = 200;
+/** Janela cheia: linhas lidas na busca pelas transações que citam o registro, e na de cada autor (até 3 autores). */
+const TX_RECORD_LIMIT = 50;
+const TX_USER_LIMIT = 100;
+const TX_USERS_MAX = 3;
+/** Regras de negócio ativas lidas da hierarquia da tabela (as da pseudo-tabela `global` vão em consulta à parte). */
+const RULES_LIMIT = 500;
+/** Linhas de auditoria lidas por registro (as mais recentes). Acima disso o resultado avisa que a auditoria veio cortada. */
+const AUDIT_LIMIT = 1000;
 /** Quanto antes do processamento um evento pode ter sido criado (agendado) e ainda entrar na busca. */
 const EVENT_LOOKBACK_S = 86400;
 /** Fontes de automação: se uma delas não respondeu, a pessoa não sai "confirmada" como autora. */
@@ -67,7 +77,9 @@ export async function investigate(
   const callsBefore = client.calls;
   const access: Record<string, AccessState> = {};
 
-  const q = async (table: string, query: string, fields: string[], limit = 100, tag = table): Promise<Row[]> => {
+  const q = async (table: string, query: string, fields: string[], limit = 100, tag = table): Promise<Row[]> => (await qr(table, query, fields, limit, tag)).rows;
+  /** A mesma consulta rastreada de `q`, para quem precisa saber também se a fonte respondeu. */
+  const qr = async (table: string, query: string, fields: string[], limit = 100, tag = table): Promise<QueryResult> => {
     const req: QueryRequest = { table, query, fields, limit };
     const r = await timedQuery(client, req, opts.sourceTimeoutMs);
     const prev = access[tag];
@@ -76,9 +88,11 @@ export async function investigate(
     // estourou, a outra respondeu, e a fonte saía "ok" com a prova rebaixada). A mesma consulta repetida com sucesso sai.
     const key = `${table}|${query}|${fields.join(',')}|${limit}`;
     if (r.access === 'timeout' || r.access === 'unknown') failed.set(key, tag); else failed.delete(key);
-    return r.rows;
+    return r;
   };
   const failed = new Map<string, string>();
+  /** Alguma leitura dos metadados da tabela ficou sem resposta nesta investigação: eles não vão para o cache. */
+  let metaVolatile = false;
 
   // Consultas opcionais (rótulos, tabelas que podem não existir): recusa não entra no relatório de acesso. Mas fonte de
   // automação que não respondeu (prazo, 5xx) entra: no PDI, data lookups em 500 passavam calados.
@@ -122,6 +136,8 @@ export async function investigate(
   if (!rec) {
     // Vazio por falta de resposta não é "não encontrado": o registro pode existir.
     if (recordUnanswered(recRes.access)) throw new RecordUnavailableError(target, recRes.access === 'timeout' ? 'timeout' : 'error', recRes.status);
+    // 401 depois de renovar o token é sessão expirada: o registro pode existir; quem lê a mensagem pede para entrar de novo.
+    if (recRes.status === 401) throw new RecordUnavailableError(target, 'error', 401);
     throw new RecordNotFoundError(target);
   }
   const sysId = rec.sys_id ?? '';
@@ -131,15 +147,19 @@ export async function investigate(
   const [auditRows, dict, docs] = await Promise.all([
     q(
       'sys_audit',
-      `tablename=${target.table}^documentkey=${sysId}^ORDERBYsys_created_on^ORDERBYrecord_checkpoint`,
+      // As mais recentes primeiro: num registro com mais linhas de auditoria que o limite, as que ficam de fora são as
+      // mais antigas (antes vinham as mais antigas e as "últimas mudanças" mostradas eram velhas).
+      `tablename=${target.table}^documentkey=${sysId}^ORDERBYDESCsys_created_on^ORDERBYDESCrecord_checkpoint`,
       ['sys_id', 'fieldname', 'oldvalue', 'newvalue', 'user', 'sys_created_on', 'record_checkpoint'],
-      1000,
+      AUDIT_LIMIT,
     ),
     quiet('sys_dictionary', `element=${target.field}^nameIN${meta.tables.join(',')}`, ['name', 'internal_type', 'reference', 'column_label', 'element'], 30),
     documentation(quiet, meta.tables, [target.field], opts.language),
   ]);
   // Quem não é admin quase nunca lê sys_audit, mas vê o histórico no formulário: usa esse histórico.
-  let audit = auditRows;
+  // De volta à ordem de sempre (da mais antiga para a mais nova), qualquer que seja a ordem em que a instância devolveu.
+  const auditTruncated = auditRows.length >= AUDIT_LIMIT;
+  let audit = [...auditRows].sort((a, b) => (toMs(a.sys_created_on ?? '') || 0) - (toMs(b.sys_created_on ?? '') || 0) || Number(a.record_checkpoint ?? 0) - Number(b.record_checkpoint ?? 0));
   let auditFrom: 'audit' | 'history' = 'audit';
   let historyFields: string[] | undefined;
   let historyUnavailable = false;
@@ -349,14 +369,14 @@ export async function investigate(
   // mudou o campo, e a busca só de regras ativas a escondia. Entram as inativas alteradas depois da mudança mais antiga.
   const firstChange = fieldChanges.at(-1)?.sys_created_on;
   const inactiveP = firstChange
-    ? quiet('sys_script', `collectionIN${meta.tables.join(',')}^active=false^sys_updated_on>=${firstChange}`, ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update', 'sys_updated_on'], 20)
+    ? quiet('sys_script', `collectionIN${[...meta.tables, 'global'].join(',')}^active=false^sys_updated_on>=${firstChange}`, ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update', 'sys_updated_on'], 20)
       .then((rows) => rows.filter((b) => refsField(b.script, target.field) || refsField(b.template, target.field)))
     : Promise.resolve([] as Row[]);
   // O mesmo para client scripts e UI policies (no PDI, um client script [PT] preencheu a descrição e foi desligado em
   // seguida: a mudança saía como da pessoa). Consultas à parte: uma recusa aqui não derruba a lista das ativas.
   const offSince = firstChange ? `^active=false^sys_updated_on>=${firstChange}` : '';
   const inactiveClientP = firstChange
-    ? quiet('sys_script_client', `tableIN${meta.tables.join(',')}${offSince}^scriptLIKE${target.field}`, ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type', 'active', 'sys_updated_on'], 20)
+    ? quiet('sys_script_client', `tableIN${meta.tables.join(',')}${offSince}^scriptLIKE${target.field}`, ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type', 'active', 'sys_updated_on', 'applies_extended'], 20).then((r) => clientScriptsHere(r, target.table))
     : Promise.resolve([] as Row[]);
   const inactivePolicyP = firstChange
     ? quiet('sys_ui_policy', `tableIN${meta.tables.join(',')}${offSince}^run_scripts=true^script_trueLIKE${target.field}^ORscript_falseLIKE${target.field}`, ['sys_id', 'short_description', 'table', 'conditions', 'script_true', 'script_false', 'ui_type', 'reverse_if_false', 'active', 'sys_updated_on'], 20)
@@ -376,7 +396,34 @@ export async function investigate(
   const beforeNextWrite = (t: Row, c: Row) => toMs(t.sys_created_on ?? '') < (writeTimes.find((w) => w > toMs(c.sys_created_on ?? '')) ?? Infinity);
   const unexplained = (tx: Row[]) => fieldChanges.some((c) => !tx.some((t) => t.sys_created_by === c.user && !/^JOB: /.test(t.url ?? '') && isRecordWrite(t.url, sysId) && inWindow(t, c, opts) && beforeNextWrite(t, c)));
   const changeUsers = unique(fieldChanges.map((c) => c.user ?? '').filter(Boolean));
-  const txP = Promise.all(merged.map((w) => q('syslog_transaction', `sys_created_on>=${w.from}^sys_created_on<=${w.to}^ORDERBYsys_created_on`, ['sys_id', 'sys_created_on', 'type', 'url', 'sys_created_by'], 200))).then((r) => r.flat());
+  // Janela que devolve o limite cheio veio cortada: em instância movimentada a transação da mudança pode estar além dele.
+  // Só nessas janelas, duas buscas dirigidas trazem o que interessa e pode ter ficado de fora: as transações que citam
+  // este registro e as de quem aparece como autor das mudanças da janela (até 3 pessoas). A janela só continua "cortada"
+  // (com o aviso na resposta) se alguma dessas buscas também vier cheia ou não responder. Filtro pela URL barrado ou
+  // negado para o usuário não vira lacuna nova: a fonte já respondeu pela janela, e o aviso antigo continua valendo.
+  const cutWindows: { from: string; to: string }[] = [];
+  const txFields = ['sys_id', 'sys_created_on', 'type', 'url', 'sys_created_by'];
+  const txP = Promise.all(merged.map((w) => q('syslog_transaction', `sys_created_on>=${w.from}^sys_created_on<=${w.to}^ORDERBYsys_created_on`, txFields, TX_WINDOW_LIMIT)))
+    .then(async (r) => {
+      const more = await Promise.all(r.map(async (rows, i): Promise<Row[]> => {
+        if (rows.length < TX_WINDOW_LIMIT) return [];
+        const w = merged[i]!;
+        const range = `sys_created_on>=${w.from}^sys_created_on<=${w.to}^ORDERBYsys_created_on`;
+        const users = unique(fieldChanges.filter((c) => between(c.sys_created_on, w.from, w.to)).map((c) => c.user ?? '').filter(Boolean));
+        const asked = users.filter(safeValue).slice(0, TX_USERS_MAX);
+        const [byRecord, ...byUser] = await Promise.all([
+          qr('syslog_transaction', `urlLIKE${sysId}^${range}`, txFields, TX_RECORD_LIMIT),
+          ...asked.map((u) => qr('syslog_transaction', `sys_created_by=${u}^${range}`, txFields, TX_USER_LIMIT)),
+        ]);
+        const whole = (a: QueryResult, limit: number) => (a.access === 'ok' || a.access === 'empty') && a.rows.length < limit;
+        if (!whole(byRecord!, TX_RECORD_LIMIT) || asked.length < users.length || byUser.some((a) => !whole(a, TX_USER_LIMIT))) cutWindows.push(w);
+        return [...byRecord!.rows, ...byUser.flatMap((a) => a.rows)];
+      }));
+      // A mesma transação pode vir pela janela e pelas buscas dirigidas: entra uma vez, na ordem do horário.
+      const seen = new Set<string>();
+      const all = [...r.flat(), ...more.flat()].filter((t) => { const k = t.sys_id ?? ''; if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true; });
+      return more.some((m) => m.length) ? all.sort((a, b) => (a.sys_created_on ?? '').localeCompare(b.sys_created_on ?? '')) : all;
+    });
   const [txAll, evAll, flowsAll, wfAll, labelRows, importRows, userRows, recordedAll] = await Promise.all([
     txP,
     // Um dia de folga em sys_created_on (eventos agendados): numa instância grande, cada dia de sysevent são milhões de
@@ -395,8 +442,9 @@ export async function investigate(
         })
         : Promise.resolve([] as { value: string; label: string }[]))
       : quiet('sys_choice', `nameIN${meta.tables.join(',')}^element=${target.field}^inactive=false`, ['name', 'value', 'label', 'language'], 300)
-        // A tabela mais específica ganha (incident.state 2 = In Progress; task.state 2 = Work in Progress); depois o inglês.
-        .then((rows) => rows.sort((a, b) => (meta.tables.indexOf(a.name ?? '') - meta.tables.indexOf(b.name ?? '')) || ((a.language === 'en' ? -1 : 0) - (b.language === 'en' ? -1 : 0)))),
+        // A tabela mais específica ganha (incident.state 2 = In Progress; task.state 2 = Work in Progress); depois o
+        // idioma do usuário e, na falta dele, o inglês.
+        .then((rows) => { const lang = languageRank(opts.language); return rows.sort((a, b) => (meta.tables.indexOf(a.name ?? '') - meta.tables.indexOf(b.name ?? '')) || (lang(a.language) - lang(b.language))); }),
     // Importação: linhas de import set que gravaram neste registro. Nunca pela tabela base sys_import_set_row: ela junta
     // todas as tabelas de staging da instância (milhões de linhas em produção) e sys_target_sys_id não tem índice.
     // Só quando alguma mudança não tem gravação de pessoa que a explique (como as rotinas, abaixo): as tabelas de
@@ -436,7 +484,7 @@ export async function investigate(
     needsJobScan ? q('sysauto_script', `scriptLIKE${target.field}^scriptLIKE${target.table}`, ['sys_id', 'name', 'script', 'run_type', 'run_start', 'run_time', 'run_as.user_name', 'active'], 50) : Promise.resolve([]),
     isAssignmentField ? q('sysrule_assignment', `active=true^tableIN${meta.tables.join(',')}`, ['sys_id', 'name', 'table', 'condition', 'group', 'user', 'order'], 50) : Promise.resolve([]),
     quiet('dl_definition_rel_set', `source_table_field=${target.field}^dl_definition.active=true^dl_definition.source_tableIN${meta.tables.join(',')}`, ['dl_definition', 'dl_definition.name', 'dl_definition.run_on_form_change', 'dl_definition.run_on_update', 'dl_definition.matcher_table', 'matcher_table_field'], 20),
-    quiet('sys_script_client', `tableIN${meta.tables.join(',')}^active=true^scriptLIKE${target.field}`, ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type'], 30),
+    quiet('sys_script_client', `tableIN${meta.tables.join(',')}^active=true^scriptLIKE${target.field}`, ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type', 'applies_extended'], 30).then((r) => clientScriptsHere(r, target.table)),
     // Só para a lista de "outras regras": UI actions da hierarquia que citam o campo.
     quiet('sys_ui_action', `tableIN${meta.tables.join(',')}^active=true^scriptLIKE${target.field}`, ['sys_id', 'name', 'table', 'script'], 30),
     // Passos dos flows que rodaram no registro: dizem qual ação grava o campo.
@@ -646,6 +694,12 @@ export async function investigate(
       top.gaps.push(`${silent.join(', ')} não respondeu: uma automação dessa fonte pode ter feito a mudança`);
     }
   }
+  // Log de transações cortado na janela da mudança: a lacuna fica dita na resposta, em vez de a falta sair calada
+  // ("nenhuma transação do usuário") numa instância com muito tráfego.
+  for (const c of changes) {
+    const top = c.evidence[0];
+    if (top && cutWindows.some((w) => c.at >= w.from && c.at <= w.to)) top.gaps.push(`o log de transações desta janela veio cortado (${TX_WINDOW_LIMIT} linhas): a transação que fez a mudança pode ter ficado de fora`);
+  }
   // Só rebaixa quando a reconstrução tem lacuna (texto cortado, cadeia quebrada, janela grande). Envio de formulário que
   // bate exatamente com o valor atual é prova direta de quem gravou (teste do dono no DEV, 05/11/2026).
   // Mudança deduzida da sequência de valores (sem formulário): nunca é "certeza alta", e diz por quê.
@@ -780,6 +834,7 @@ export async function investigate(
     access,
     gaps,
     ...(olderChanges > 0 ? { olderChanges } : {}),
+    ...(auditTruncated ? { auditTruncated: true } : {}),
     ...(auditFrom === 'history' ? { auditFrom, historyFields, ...(historyFields && !historyFields.includes(target.field) ? { fieldNotInHistory: true } : {}), ...(historyLinesUsed ? { historyLines: true } : {}) } : {}),
     ...(transactionChain ? { transactionChain: true } : {}),
     ...(recordEvents?.length ? { recordEvents } : {}),
@@ -794,14 +849,23 @@ export async function investigate(
     // Regra criada, ativada, desativada ou editada depois que o cache foi guardado (10 min na extensão): no PDI, uma BR
     // ativada para um teste ficava de fora. Uma consulta mínima pergunta se alguma regra da tabela mudou desde então.
     if (cached?.loadedAt) {
-      const r = await timedQuery(client, { table: 'sys_script', query: `collectionIN${cached.tables.join(',')}^sys_updated_on>=${shift(cached.loadedAt, -120)}`, fields: ['sys_id'], limit: 1 }, opts.sourceTimeoutMs);
+      // Com a pseudo-tabela global: as regras dela também estão no cache.
+      const r = await timedQuery(client, { table: 'sys_script', query: `collectionIN${[...cached.tables, 'global'].join(',')}^sys_updated_on>=${shift(cached.loadedAt, -120)}`, fields: ['sys_id'], limit: 1 }, opts.sourceTimeoutMs);
       // Sem resposta, não dá para saber se alguma regra mudou: recarrega.
       if (r.rows.length || r.access === 'timeout' || r.access === 'unknown') cached = undefined;
     }
     const base = cached ?? (await loadMetaBase(table));
     // Metadados incompletos (consulta de regras estourou o tempo) não vão para o cache: senão o erro se repetiria.
     // Guardar é só economia: armazenamento cheio (cota da sessão do navegador) não derruba a investigação.
-    if (!cached && !base.incomplete) await Promise.resolve(cache.set(table, base)).catch(() => undefined);
+    // Regras negadas também não vão para o cache: guardada a lista vazia, a investigação seguinte não refazia a consulta
+    // e a recusa sumia das fontes sem leitura (visto na PDI, 06/12/2026). A recusa já é lembrada pelo cliente, sem rede.
+    const rulesRefused = access.sys_script === 'denied' || access.sys_script === 'no_filter';
+    // `metaVolatile`: alguma leitura dos metadados ficou sem resposta (inclusive a das regras globais, que é opcional e
+    // não torna os metadados incompletos): não guarda, para a próxima investigação tentar de novo.
+    if (!cached && !metaVolatile && !rulesRefused) await Promise.resolve(cache.set(table, base)).catch(() => undefined);
+    // Lista de regras no limite da consulta (vale também para a lista guardada no cache): as regras que passaram dele
+    // não foram lidas. A fonte entra nas lacunas como incompleta, em vez de o corte passar calado.
+    if (base.rulesCut) failed.set('sys_script|limite', 'sys_script');
     // O que depende do campo é recalculado a partir do cache (barato, sem rede).
     const brField = base.businessRules.filter((b) => refsField(b.script, field) || refsField(b.template, field));
     const siField = base.scriptIncludes.filter((s) => refsField(s.script, field));
@@ -838,14 +902,24 @@ export async function investigate(
       if (r.access === 'timeout' || r.access === 'unknown') { hierarchyGap = true; access.sys_db_object = 'timeout'; }
       cur = r.rows[0]?.['super_class.name'] || undefined;
     }
-    const brReq = { table: 'sys_script', query: `collectionIN${tables.join(',')}^active=true`, fields: ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update'], limit: 500 };
+    const brFields = ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update'];
+    const brReq = { table: 'sys_script', query: `collectionIN${tables.join(',')}^active=true`, fields: brFields, limit: RULES_LIMIT };
     // As regras são a base de tudo: se a consulta estourar o tempo, tenta de novo com mais folga antes de seguir sem elas.
     // 500, rede ou página de login ('unknown') também: sem as regras, a pessoa saía "confirmada" por falta de concorrente.
     const unanswered = (a: AccessState) => a === 'timeout' || a === 'unknown';
-    let brRes = await timedQuery(client, brReq, opts.sourceTimeoutMs);
+    // Regras da pseudo-tabela `global` (instâncias antigas): rodam em toda tabela e nunca eram lidas. Consulta à parte,
+    // para não tirarem as regras da própria tabela do limite, e opcional: negada ou sem resposta, não entra no relatório
+    // de acesso nem torna os metadados incompletos (só não vão para o cache, para a próxima investigação tentar de novo).
+    // As duas saem juntas (a da tabela primeiro), para a das regras globais não somar espera.
+    const brFirst = timedQuery(client, brReq, opts.sourceTimeoutMs);
+    const globalP = timedQuery(client, { table: 'sys_script', query: 'collection=global^active=true', fields: brFields, limit: GLOBAL_RULES_LIMIT, optional: true }, opts.sourceTimeoutMs);
+    let brRes = await brFirst;
     if (unanswered(brRes.access)) brRes = await timedQuery(client, brReq, opts.sourceTimeoutMs * 3);
     if (!access.sys_script || unanswered(access.sys_script)) access.sys_script = brRes.access === 'unknown' ? 'timeout' : brRes.access;
-    const businessRules = brRes.rows;
+    const globalRes = await globalP;
+    const businessRules = withGlobalRules(brRes.rows, globalRes.rows);
+    // No limite da consulta, as regras que passaram dele não foram lidas: "nenhuma automação concorrente" não se afirma.
+    const rulesCut = brRes.rows.length >= RULES_LIMIT;
     // Script includes citados pelas BRs (por nome; buscar por conteúdo traz centenas de scripts nativos).
     const siNames = new Set<string>();
     for (const b of businessRules) (b.script ?? '').replace(/new\s+(?:global\.)?([A-Z][A-Za-z0-9_]+)\s*\(/g, (_m, n: string) => { siNames.add(n); return _m; });
@@ -853,11 +927,12 @@ export async function investigate(
     // Sem resposta, as BRs que delegam a script include não mostram o que gravam: metadados incompletos, fora do cache
     // (no cache, a falha ficava calada nas investigações seguintes). Achado na Zurich (27/10/2026).
     const siMissing = [...failed.values()].includes('sys_script_include');
-    const incomplete = unanswered(brRes.access) || hierarchyGap || siMissing;
+    const incomplete = unanswered(brRes.access) || hierarchyGap || siMissing || rulesCut;
+    metaVolatile = unanswered(brRes.access) || hierarchyGap || siMissing || unanswered(globalRes.access);
     // App do Trail na instância (ou o protótipo da fase 18): tabela com o contexto gravado na hora.
     const recorder = (await quiet('sys_db_object', 'nameINx_trail_context,u_pt_trail_contexto^ORDERBYDESCname', ['name'], 2))[0]?.name;
     const loadedAt = new Date(startedAt).toISOString().slice(0, 19).replace('T', ' ');
-    return { tables, businessRules, scriptIncludes, brField: [], siField: [], brViaSi: [], loadedAt, ...(recorder ? { recorder } : {}), ...(incomplete ? { incomplete } : {}) };
+    return { tables, businessRules, scriptIncludes, brField: [], siField: [], brViaSi: [], loadedAt, ...(recorder ? { recorder } : {}), ...(incomplete ? { incomplete } : {}), ...(rulesCut ? { rulesCut } : {}) };
   }
 }
 

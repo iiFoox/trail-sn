@@ -23,9 +23,13 @@ export function timeOfDay(t: string | undefined): string {
   return t ? t.slice(11, 19) : '';
 }
 
-/** Diferença em ms entre duas horas do dia, ignorando a data. */
+/**
+ * Diferença em ms entre duas horas do dia, ignorando a data. O dia é um círculo: 23:59:58 e 00:00:03 estão a 5 s, não a
+ * quase 24 h (um job das 00:00 cuja gravação saiu 2 s antes da meia-noite ficava de fora).
+ */
 export function timeOfDayDiffMs(a: string, b: string): number {
-  return Math.abs(toMs('1970-01-01 ' + timeOfDay(a)) - toMs('1970-01-01 ' + timeOfDay(b)));
+  const d = Math.abs(toMs('1970-01-01 ' + timeOfDay(a)) - toMs('1970-01-01 ' + timeOfDay(b)));
+  return Math.min(d, 864e5 - d);
 }
 
 /**
@@ -89,14 +93,45 @@ export function safeValue(v: string | undefined): v is string {
 }
 
 /**
- * Consulta com prazo do servidor (`ms`, contado quando a consulta sai) e um teto maior para a espera na fila. O teto
- * só vale para cliente sem prazo próprio (testes) ou fila travada; o resultado de prazo estourado é `timeout`.
+ * Quanto uma consulta pode esperar a vez na fila de um cliente que avisa (`onGate`), em prazos (`ms`): com 2 vagas, dá
+ * para 40 consultas na frente, cada uma gastando o prazo inteiro. Só protege de fila travada; a consulta que desiste
+ * sai da fila sem ir à instância.
+ */
+const QUEUE_WAIT_FACTOR = 20;
+
+/**
+ * Consulta com prazo do servidor (`ms`, contado quando a consulta sai) e um teto de segurança por fora (`ms * 5`), para
+ * cliente sem prazo próprio (testes). O resultado de prazo estourado é `timeout`.
+ *
+ * O teto não conta o tempo de fila: uma investigação dispara de 25 a 30 consultas e a instância atende 2 por vez, então
+ * as últimas esperavam a vez por mais que `ms * 5` e saíam como "a fonte não respondeu" sem nunca terem ido à
+ * instância (revisão de 06/12/2026). O cliente que tem fila avisa por `onGate`: 'queued' quando recebe a consulta (a
+ * espera pode ir até `ms * QUEUE_WAIT_FACTOR`) e 'sent' quando ela ganha a vaga (o teto de `ms * 5` recomeça dali).
+ * Cliente que não avisa (FakeRestClient) fica como antes: `ms * 5` desde a chamada.
  */
 export function timedQuery(client: { query: (r: QueryRequest) => Promise<QueryResult> }, req: QueryRequest, ms: number): Promise<QueryResult> {
-  // Desistiu de esperar na fila: a consulta sai da fila e não vai mais à instância.
+  // Desistiu de esperar: a consulta sai da fila e não vai mais à instância.
   const ctrl = new AbortController();
-  return withTimeout(client.query({ ...req, timeoutMs: ms, signal: ctrl.signal }), ms * 5, { rows: [], status: 0, access: 'timeout' as AccessState })
-    .then((r) => { if (r.access === 'timeout') ctrl.abort(); return r; });
+  const lost: QueryResult = { rows: [], status: 0, access: 'timeout' as AccessState };
+  return new Promise<QueryResult>((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (r: QueryResult) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (r.access === 'timeout') ctrl.abort();
+      resolve(r);
+    };
+    const arm = (limit: number) => { clearTimeout(timer); if (!done) timer = setTimeout(() => finish(lost), limit); };
+    arm(ms * 5);
+    const onGate = (phase: 'queued' | 'sent') => {
+      arm(phase === 'queued' ? ms * QUEUE_WAIT_FACTOR : ms * 5);
+      // Quem chamou também pode estar contando prazo (timedQuery sobre um cliente que já usa timedQuery).
+      req.onGate?.(phase);
+    };
+    client.query({ ...req, timeoutMs: ms, signal: ctrl.signal, onGate }).then(finish, () => finish(lost));
+  });
 }
 
 /** Funde janelas [from,to] que se sobrepõem, para consultar uma vez só. */
@@ -281,7 +316,19 @@ export const uiActionMatches = (ua: Row | undefined, ref: string | undefined): b
 /** Campo booleano: a auditoria grava "1"/"0" e o script ou o formulário usam "true"/"false". */
 const BOOL: Record<string, number> = { true: 1, '1': 1, false: 0, '0': 0 };
 const DT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
-export function sameVal(a: string | undefined, b: string | undefined): boolean {
+/**
+ * De onde vêm os dois valores comparados em `sameVal`:
+ *  - 'stored': os dois são valores guardados ou escritos por regra (auditoria, registro, literal de script, template,
+ *    passo de flow). Data e hora comparam exatas.
+ *  - 'sent': um dos lados chegou pelo formulário (ou como texto de fora, no fuso de quem enviou) e o outro está em UTC.
+ *    Só aqui a diferença de fuso conta como o mesmo instante.
+ */
+export type ValueOrigin = 'stored' | 'sent';
+/**
+ * Os dois valores são o mesmo? Quem chama diz a origem (`from`): antes a folga de fuso valia para qualquer comparação,
+ * e uma regra que levava due_date das 10:00 para as 13:00 saía como "não muda nada" (revisão de 06/12/2026).
+ */
+export function sameVal(a: string | undefined, b: string | undefined, from: ValueOrigin): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
   // Campo HTML: o editor guarda <p>texto</p>; o script grava só o texto.
@@ -290,8 +337,9 @@ export function sameVal(a: string | undefined, b: string | undefined): boolean {
     const txt = (x: string) => x.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
     if (txt(a) === txt(b)) return true;
   }
-  // Data e hora: o script grava no fuso do usuário e a auditoria guarda em UTC. Diferença de fuso (múltiplo de 15 min, até 14 h) é o mesmo instante.
-  if (DT.test(a) && DT.test(b)) { const d = Math.abs(toMs(a) - toMs(b)); return d <= 14 * 3600e3 && d % (15 * 60e3) === 0; }
+  // Data e hora: o formulário envia no fuso do usuário e a auditoria guarda em UTC. Diferença de fuso (múltiplo de
+  // 15 min, até 14 h) é o mesmo instante, mas só quando um dos lados veio do formulário; entre valores guardados, não.
+  if (DT.test(a) && DT.test(b)) { if (from !== 'sent') return false; const d = Math.abs(toMs(a) - toMs(b)); return d <= 14 * 3600e3 && d % (15 * 60e3) === 0; }
   const x = BOOL[a], y = BOOL[b];
   return x !== undefined && y !== undefined && x === y && (a.length > 1 || b.length > 1);
 }
@@ -367,7 +415,7 @@ export function formSent(url: string | undefined, table: string, field: string, 
 /** O valor enviado (ou o começo dele, quando cortado) bate com o gravado. Quebra de linha \r\n e \n contam igual. */
 export function sentMatches(sent: { value: string; cut: boolean }, value: string): boolean {
   const n = (s: string) => s.replace(/\r\n/g, '\n');
-  if (sameVal(sent.value, value) || n(sent.value) === n(value)) return true;
+  if (sameVal(sent.value, value, 'sent') || n(sent.value) === n(value)) return true;
   return sent.value.length >= 3 && sent.value.length < value.length && n(value).startsWith(n(sent.value));
 }
 
@@ -472,7 +520,38 @@ export function trackedQuery(client: { query: (r: QueryRequest) => Promise<Query
   return { q, missing: () => [...new Set([...failing.values(), ...marked])].sort(), mark: (t) => { marked.add(t); } };
 }
 
+/** Regras lidas da pseudo-tabela `global` (consulta à parte, para não tirarem as da tabela do limite delas). */
+export const GLOBAL_RULES_LIMIT = 200;
+
+/**
+ * Junta as regras da pseudo-tabela `global` às da hierarquia. Só entra linha que é mesmo de `global` e que ainda não
+ * está na lista: se o filtro da consulta for ignorado, as regras de outras tabelas não entram como se valessem aqui.
+ */
+export function withGlobalRules(rules: Row[], globals: Row[]): Row[] {
+  const seen = new Set(rules.map((r) => r.sys_id ?? ''));
+  return [...rules, ...globals.filter((g) => (g.collection ?? 'global') === 'global' && (!g.sys_id || !seen.has(g.sys_id)))];
+}
+
+/**
+ * Regras de negócio ativas da pseudo-tabela `global`: em instâncias antigas há regras nela, e rodam em toda tabela.
+ * Consulta opcional, direto no cliente: negada ou sem resposta, volta vazia e não entra nas fontes que faltaram (o
+ * resultado vale sem ela). `extra` repete o resto do filtro de quem chama (por exemplo `^action_update=true`).
+ */
+export async function globalRules(client: { query: (r: QueryRequest) => Promise<{ rows: Row[] }> }, fields: string[], extra = ''): Promise<Row[]> {
+  try {
+    return (await client.query({ table: 'sys_script', query: `collection=global^active=true${extra}`, fields, limit: GLOBAL_RULES_LIMIT, optional: true })).rows;
+  } catch { return []; }
+}
+
 /** Anota, por consulta, as que ficaram sem resposta; a mesma consulta que responde depois sai. `missing`: as fontes. */
+/**
+ * Client script de tabela pai só vale na filha com "Inherited" marcado (applies_extended). Antes o campo nem era lido
+ * e um script de `task` sem herança aparecia como causa em `incident`. Resposta sem o campo: o script continua valendo.
+ */
+export function clientScriptsHere<T extends { table?: string; applies_extended?: string }>(rows: T[], recordTable: string): T[] {
+  return rows.filter((c) => !c.table || c.table === recordTable || c.applies_extended !== 'false');
+}
+
 export function failureLog(): { note: (req: { table: string; query: string; fields: string[]; limit: number }, a: AccessState) => void; mark: (table: string) => void; missing: () => string[] } {
   const failing = new Map<string, string>();
   const marked = new Set<string>();

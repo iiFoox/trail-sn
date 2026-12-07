@@ -10,12 +10,12 @@ import { TRAIL_GLYPH } from '../shared/mark';
 import { fmt, t } from '../shared/i18n';
 import { comboFromEvent, loadPrefs, normalize, PREFS_KEY, resolvedTheme, type Prefs } from '../shared/prefs';
 import type { PageContext } from '../shared/messages';
-import { openDiffWindow, type DiffWindowRequest } from './diffWindow';
+import { disposeDiffWindow, openDiffWindow, type DiffWindowRequest } from './diffWindow';
 import { canShowAssistantMessage, disposeFloat, initAssistant, openFloat, setAssistantEnabled, setFloatLabels, setFloatMotion, setFloatTheme, showAssistantMessage, showFloat, toggleFloat, toggleFloatByKey } from './floatPanel';
 // Se a cópia anterior ainda responde, ela solta observers e listeners antes desta assumir.
 document.dispatchEvent(new Event('trail:dispose-content'));
 for (const el of deepWalk(document)) {
-  if (el.matches('.trail-host, #trail-float, #trail-assistant, #trail-notice, #trail-update-notice')) el.remove();
+  if (el.matches('.trail-host, #trail-float, #trail-assistant, #trail-diff-window, #trail-notice, #trail-update-notice')) el.remove();
 }
 (window as unknown as { __trailContent?: boolean }).__trailContent = true; // o worker não injeta de novo onde já está
 
@@ -34,6 +34,7 @@ function dispose(): void {
   clearInterval(livenessTimer);
   clearTimeout(wsTimer);
   document.removeEventListener('click', scheduleWorkspaceScan, true);
+  document.removeEventListener('wheel', scheduleWorkspaceScan, true);
   document.removeEventListener('keydown', onShortcut, true);
   clearInterval(urlTimer);
   removeEventListener('popstate', checkUrl);
@@ -44,8 +45,10 @@ function dispose(): void {
   try { chrome.storage?.onChanged?.removeListener(onPrefsChanged); } catch { /* contexto inválido */ }
   try { chrome.runtime?.onMessage?.removeListener(onRuntimeMessage); } catch { /* contexto inválido */ }
   disposeFloat();
+  // A janela "lado a lado" também é desta cópia: sem isto ela ficava na página, morta, depois de recarregar a extensão.
+  disposeDiffWindow();
   for (const h of hosts) h.remove();
-  document.querySelectorAll('.trail-host, #trail-notice, #trail-update-notice').forEach((el) => el.remove());
+  document.querySelectorAll('.trail-host, #trail-diff-window, #trail-notice, #trail-update-notice').forEach((el) => el.remove());
   (window as unknown as { __trailContent?: boolean }).__trailContent = false;
 }
 function checkContext(): boolean {
@@ -57,7 +60,8 @@ function checkContext(): boolean {
 const livenessTimer = window.setInterval(checkContext, 2000);
 document.addEventListener('trail:dispose-content', dispose);
 
-// Idioma do navegador até a preferência chegar do storage; os ícones criados depois já saem no idioma escolhido.
+// Idioma do navegador até a preferência chegar do storage. Os ícones só são criados depois dela (prefsReady), para
+// não piscarem na tela de quem os desligou nem nascerem no idioma errado.
 let strings = t(normalize(undefined).lang);
 setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose });
 let panelMode: Prefs['panelMode'] | undefined;
@@ -66,9 +70,11 @@ let theme: 'dark' | 'light' = 'dark';
 let panelKey = '';
 let knownTabId: number | undefined;
 let showIcons = true;
+/** Preferências lidas: antes disso nenhum ícone é criado (o contexto é publicado na hora, sem esperar). */
+let prefsReady = false;
 const hosts = new Set<HTMLElement>();
 const KEY_HINT = 'Alt+Shift+T';
-void loadPrefs().then((p) => { if (!checkContext()) return; strings = t(p.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); panelMode = p.panelMode; theme = resolvedTheme(p.theme); panelKey = p.panelKey; setFloatMotion(p.motion); applyIcons(p.showIcons); void restoreFloat(p); }).catch(() => undefined);
+void loadPrefs().then((p) => { if (!checkContext()) return; strings = t(p.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); panelMode = p.panelMode; theme = resolvedTheme(p.theme); setFloatTheme(theme); panelKey = p.panelKey; setFloatMotion(p.motion); applyIcons(p.showIcons); prefsReady = true; decorateForm(); decorateList(); decoratePortal(); void restoreFloat(p); }).catch(() => undefined);
 
 // ---------- painel flutuante (só no quadro de cima) ----------
 /** Recarregou a página com o painel aberto: ele volta no mesmo estado (aberto ou minimizado). */
@@ -97,7 +103,8 @@ function onPrefsChanged(ch: { [key: string]: chrome.storage.StorageChange }, are
   const before = normalize(ch[PREFS_KEY].oldValue as Partial<Prefs> | undefined);
   const after = normalize(ch[PREFS_KEY].newValue as Partial<Prefs> | undefined);
   panelMode = after.panelMode;
-  if (before.lang !== after.lang) { strings = t(after.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); }
+  // Trocou o idioma: os ícones que já estão na página são refeitos, senão a dica deles ficava no idioma antigo.
+  if (before.lang !== after.lang) { strings = t(after.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); rebuildIcons(); }
   theme = resolvedTheme(after.theme);
   setFloatTheme(theme);
   panelKey = after.panelKey;
@@ -116,6 +123,9 @@ chrome.storage?.onChanged?.addListener(onPrefsChanged);
 // (no Edge, Alt+Shift+T pode ficar sem atribuir se outra extensão ou o próprio navegador já usa).
 function onShortcut(e: KeyboardEvent): void {
   if (!checkContext()) return;
+  // Tecla segurada repete o keydown: sem isto o painel abria e fechava sem parar. E só vale tecla apertada pela
+  // pessoa: um script da página não aciona o atalho com um evento fabricado.
+  if (e.repeat || !e.isTrusted) return;
   // Atalho do painel (configurável). Num iframe do formulário, o quadro de cima é quem tem o painel.
   if (panelKey && comboFromEvent(e) === panelKey) {
     e.preventDefault();
@@ -178,16 +188,31 @@ function welcome(): void {
 const origin = location.origin;
 document.addEventListener('trail:bubble-visible', welcome);
 
-let ctx: PageContext = { origin, surface: 'unknown', ...contextFromUrl(location.href) };
+/**
+ * De que quadro este contexto sai. O worker usa para um iframe com OUTRO registro (um formulário em modal, por
+ * exemplo) não trocar o registro que a aba acompanha: só a página de cima e o quadro do formulário do UI16 trocam.
+ */
+function frameKind(): NonNullable<PageContext['frame']> {
+  if (window === window.top) return 'top';
+  if (window.name === 'gsft_main') return 'main';
+  // Pai de outra origem: frameElement vem nulo ou o acesso é negado, e aí é um quadro qualquer.
+  try { if (window.frameElement?.id === 'gsft_main') return 'main'; } catch { /* outra origem */ }
+  return 'sub';
+}
+// `frame` fica dentro do ctx: entra na comparação do pushContext e vai em toda mensagem de contexto.
+let ctx: PageContext = { origin, surface: 'unknown', frame: frameKind(), ...contextFromUrl(location.href) };
 let lastSent = '';
 
 function contextFromUrl(href: string): Partial<PageContext> {
   try {
     const u = new URL(href);
     // Workspace: /now/sow/record/incident/<sys_id>  |  /now/nav/ui/classic/params/target/incident.do%3Fsys_id%3D...
-    let m = u.pathname.match(/\/now\/[^/]+\/record\/([a-z0-9_]+)\/([0-9a-f]{32})/);
-    if (m) return { table: m[1], sysId: m[2], surface: 'workspace' };
-    m = u.pathname.match(/\/now\/nav\/ui\/classic\/params\/target\/(.+)$/);
+    // Workspaces com mais de um segmento (/now/workspace/agent/record/…, /now/cwf/agent/record/…) também contam; com
+    // sub-aba aberta (…/record/incident/<id>/sub/record/problem/<id2>) vale o último par, que é o registro na tela.
+    const recs = /^\/now\//.test(u.pathname) ? [...u.pathname.matchAll(/\/record\/([a-z0-9_]+)\/([0-9a-f]{32})/g)] : [];
+    const last = recs[recs.length - 1];
+    if (last) return { table: last[1], sysId: last[2], surface: 'workspace' };
+    let m = u.pathname.match(/\/now\/nav\/ui\/classic\/params\/target\/(.+)$/);
     if (m) return { ...contextFromUrl(`${u.origin}/${decodeURIComponent(m[1] ?? '')}`), surface: 'ui16' };
     // Service Portal / Employee Center: /sp?id=form&table=incident&sys_id=... (também /esc, /csm e outros portais)
     const pt = u.searchParams.get('table'), ps = u.searchParams.get('sys_id');
@@ -196,6 +221,8 @@ function contextFromUrl(href: string): Partial<PageContext> {
     m = u.pathname.match(/^\/([a-z0-9_]+)\.do$/);
     const sysId = u.searchParams.get('sys_id') ?? undefined;
     if (m && sysId && /^[0-9a-f]{32}$/.test(sysId)) return { table: m[1], sysId, surface: 'ui16' };
+    // Lista (incident_list.do, sem sys_id): a tabela é incident, não "incident_list" (ia assim para a busca manual).
+    if (m && !u.searchParams.has('sys_id') && m[1]!.endsWith('_list') && m[1]!.length > 5) return { table: m[1]!.slice(0, -5), surface: 'ui16' };
     if (m) return { table: m[1], surface: 'ui16' };
   } catch { /* ignore */ }
   return {};
@@ -210,11 +237,24 @@ function pushContext(): void {
 
 // ---------- page/ (mundo da página) ----------
 // Declarado antes do listener: page.js pode responder ao request-context de forma síncrona.
-const decorated = new WeakSet<Element>();
+let decorated = new WeakSet<Element>();
+/** Workspace: o ícone que cada componente de campo recebeu. Se o Workspace redesenha o rótulo e o ícone some, a próxima varredura põe outro. */
+const wsIcon = new WeakMap<Element, HTMLElement>();
 
 function onPageContext(e: Event): void {
   if (!checkContext()) return;
-  const d = (e as CustomEvent<{ token?: string; userName?: string; language?: string; timeZone?: string; table?: string; sysId?: string; display?: string }>).detail ?? {};
+  const raw = (e as CustomEvent<{ token?: string; userName?: string; language?: string; timeZone?: string; table?: string; sysId?: string; display?: string; newRecord?: boolean }>).detail ?? {};
+  // O evento vem do mundo da página, onde qualquer script pode dispará-lo: a tabela entra em expressão regular e em
+  // seletor mais abaixo, então só passa nome técnico; o resto só passa se for texto curto.
+  const text = (v: unknown, max = 200): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
+  const table = text(raw.table, 80);
+  const d = {
+    token: text(raw.token, 400), userName: text(raw.userName), language: text(raw.language, 40), timeZone: text(raw.timeZone, 80),
+    table: table && /^[a-z0-9_]+$/.test(table) ? table : undefined, sysId: text(raw.sysId, 64), display: text(raw.display),
+  };
+  // Registro novo, ainda não gravado: não existe histórico para investigar. Fica sem sys_id (nem o da URL, que nesse
+  // caso é o id reservado para o registro) e, sem sys_id, o formulário não ganha ícones.
+  const isNew = raw.newRecord === true;
   ctx = {
     ...ctx,
     token: d.token ?? ctx.token,
@@ -223,13 +263,14 @@ function onPageContext(e: Event): void {
     timeZone: d.timeZone ?? ctx.timeZone,
     // O g_form da página é a fonte mais certa do registro aberto; a URL do shell pode estar atrasada.
     table: d.table ?? ctx.table,
-    sysId: d.sysId ?? ctx.sysId,
+    sysId: isNew ? undefined : d.sysId ?? ctx.sysId,
     // O número só vale para o registro em que foi lido: trocou de registro sem número novo, some.
-    display: d.display ?? (d.sysId && d.sysId !== ctx.sysId ? undefined : ctx.display),
+    display: isNew ? undefined : d.display ?? (d.sysId && d.sysId !== ctx.sysId ? undefined : ctx.display),
     surface: ctx.surface === 'unknown' && d.table ? 'ui16' : ctx.surface,
   };
   pushContext();
-  decorateForm();
+  // O g_form pode ter carregado depois dos ícones (postos pelo sys_id da URL): num registro novo, eles saem.
+  if (isNew && hosts.size) rebuildIcons(); else decorateForm();
   welcome();
 }
 document.addEventListener('trail:context', onPageContext);
@@ -239,7 +280,7 @@ pushContext();
 // ---------- ícone nos campos (UI16) ----------
 
 function decorateForm(): void {
-  if (!checkContext()) return;
+  if (!checkContext() || !prefsReady) return;
   if (!ctx.table || !ctx.sysId) return;
   // Campos comuns: for="incident.state". Referências (Caller, Service, Assignment group...): for="sys_display.incident.caller_id".
   // Somente leitura: "sys_readonly." na frente. Caixas de seleção: "ni.". Listas (watch list): "select_0incident.watch_list".
@@ -265,15 +306,36 @@ function labelText(el: Element | null | undefined): string {
   return t.replace(/\s+/g, ' ').replace(/^\*\s*/, '').trim().slice(0, 80);
 }
 
-/** Número do registro (INC0010001) pelo título da página, para o painel mostrar enquanto analisa. */
+/**
+ * Número do registro (INC0010001), para o painel mostrar enquanto analisa. Vale o que o formulário DESTE quadro
+ * informou (g_form). O título da aba é só um palpite ("ISO27001 …" também casa com a expressão) e fala do registro
+ * da página de cima: por isso só serve de reserva no quadro de cima, nunca num iframe com outro registro.
+ */
 function recordDisplay(): string | undefined {
-  try { return (window.top?.document.title ?? document.title).match(/\b([A-Z]{2,8}\d{4,})\b/)?.[1]; } catch { return document.title.match(/\b([A-Z]{2,8}\d{4,})\b/)?.[1]; }
+  if (ctx.display) return ctx.display;
+  if (window !== window.top) return undefined;
+  return document.title.match(/\b([A-Z]{2,8}\d{4,})\b/)?.[1];
+}
+
+/** Tira todos os ícones e põe de novo: é como eles trocam de idioma, e como saem do formulário de um registro novo. */
+function rebuildIcons(): void {
+  for (const h of hosts) h.remove();
+  hosts.clear();
+  decorated = new WeakSet<Element>();
+  decorateForm();
+  decorateList();
+  decoratePortal();
+  decorateWorkspace();
 }
 
 function makeIcon(field: string, title?: string, onClick?: () => void, label?: string): HTMLElement {
   const host = document.createElement('span');
   host.className = 'trail-host';
   host.style.cssText = `display:${showIcons ? 'inline-block' : 'none'};margin-left:5px;vertical-align:middle;line-height:0;`;
+  // O ícone é um atalho para o ponteiro. Fica fora da leitura de tela (senão o rótulo do campo era lido como
+  // "Short description Por que mudou? (Short description)") e fora do Tab (num formulário de 60 campos eram 60 paradas
+  // a mais). Pelo teclado e pelo leitor de tela o caminho é o painel: o atalho dele e o formulário "Investigar".
+  host.setAttribute('aria-hidden', 'true');
   hosts.add(host);
   const root = host.attachShadow({ mode: 'open' });
   root.innerHTML = `
@@ -282,8 +344,10 @@ function makeIcon(field: string, title?: string, onClick?: () => void, label?: s
              color:#6e7984;background:transparent;border:1px solid #c3cbd3;transition:all .12s ease;opacity:.7}
       button:hover,button:focus-visible{opacity:1;color:#62d84e;background:#032d42;border-color:#032d42;box-shadow:0 0 0 3px rgba(98,216,78,.22)}
       svg{width:12px;height:12px;display:block}
+      /* Página impressa sai sem os ícones. Precisa do !important: o display do host vem no atributo style. */
+      @media print{:host{display:none!important}}
     </style>
-    <button type="button">
+    <button type="button" tabindex="-1">
       ${TRAIL_GLYPH('currentColor', 2.8)}
     </button>`;
   // Rótulo do formulário no lugar do nome técnico (que fica só no aria-label, para leitores de tela e suporte).
@@ -299,6 +363,9 @@ function makeIcon(field: string, title?: string, onClick?: () => void, label?: s
 }
 
 function investigate(field: string, label?: string): void {
+  // A página responde na hora (síncrono) com o g_ck atual: se a sessão foi renovada com o formulário aberto, o
+  // pedido já vai com o token novo.
+  document.dispatchEvent(new CustomEvent('trail:request-context'));
   if (!ctx.table || !ctx.sysId) return;
   const display = recordDisplay();
   chrome.runtime.sendMessage({
@@ -333,7 +400,7 @@ function askPage<T>(what: 'field-state' | 'form-states', detail: Record<string, 
 
 // ---------- ícone nos campos do Service Portal / Employee Center (widget de formulário) ----------
 function decoratePortal(): void {
-  if (!checkContext()) return;
+  if (!checkContext() || !prefsReady) return;
   if (!ctx.table || !ctx.sysId || ctx.surface !== 'portal') return;
   for (const span of document.querySelectorAll<HTMLElement>('span[id^="sp_field_label_"]')) {
     if (decorated.has(span)) continue;
@@ -352,7 +419,7 @@ function listTable(): string | undefined {
 }
 
 function decorateList(): void {
-  if (!checkContext()) return;
+  if (!checkContext() || !prefsReady) return;
   const table = listTable();
   if (!table || !/_list\.do$/.test(location.pathname)) return;
   for (const th of document.querySelectorAll<HTMLElement>('th.list_header_cell[name]')) {
@@ -369,6 +436,7 @@ function batch(table: string, field: string): void {
   const checked = [...document.querySelectorAll<HTMLInputElement>(`input[id^="check_${table}_"]:checked`)].map((c) => c.id.slice(`check_${table}_`.length)).filter((x) => /^[0-9a-f]{32}$/.test(x));
   const ids = checked.length ? checked : [...document.querySelectorAll<HTMLElement>('tr.list_row[sys_id]')].map((r) => r.getAttribute('sys_id') ?? '').filter((x) => /^[0-9a-f]{32}$/.test(x));
   if (!ids.length) return;
+  document.dispatchEvent(new CustomEvent('trail:request-context')); // token atual, como no investigate
   chrome.runtime.sendMessage({ type: 'batch', origin, table, field, sysIds: [...new Set(ids)], token: ctx.token, language: ctx.language, ...(panelMode ? { mode: panelMode } : {}) }).catch(() => { /* noop */ });
 }
 
@@ -387,17 +455,43 @@ function* deepWalk(root: ParentNode, depth = 0): Generator<Element> {
 }
 
 function decorateWorkspace(): void {
-  if (!checkContext()) return;
+  if (!checkContext() || !prefsReady) return;
   if (!ctx.table || !ctx.sysId || ctx.surface !== 'workspace') return;
   for (const el of deepWalk(document)) {
-    if (!WS_FIELD.test(el.tagName.toLowerCase()) || decorated.has(el)) continue;
+    if (!WS_FIELD.test(el.tagName.toLowerCase())) continue;
+    // Quem decide é o ícone continuar na página, não "este componente já foi visto": o Workspace redesenha o rótulo
+    // (e leva o ícone junto) sem trocar o componente, e marcado só como visto ele nunca ganhava o ícone de volta.
+    const old = wsIcon.get(el);
+    if (old?.isConnected) continue;
+    if (old) hosts.delete(old);
     const field = el.getAttribute('name') ?? '';
     if (!/^[a-z0-9_]+$/.test(field) || !el.shadowRoot) continue;
-    const label = el.shadowRoot.querySelector('.now-form-field-label, label');
+    const label = findWorkspaceLabel(el.shadowRoot, field);
     if (!label) continue;
-    decorated.add(el);
-    label.appendChild(makeIcon(field, undefined, undefined, labelText(label)));
+    // Dois componentes do mesmo campo (o de fora e o de dentro) chegam ao mesmo rótulo: um ícone só.
+    let host = label.querySelector<HTMLElement>('.trail-host');
+    if (!host) { host = makeIcon(field, undefined, undefined, labelText(label)); label.appendChild(host); }
+    wsIcon.set(el, host);
   }
+}
+
+/**
+ * Rótulo do campo no Workspace. Na SOW de outubro/2026 ficava no shadow root do próprio componente; na PDI de
+ * 06/12/2026 fica um nível abaixo, dentro de now-input / now-textarea (e de um now-popover), e sem descer os ícones
+ * não entravam em campo nenhum. Não entra em componente de outro campo.
+ */
+function findWorkspaceLabel(root: ParentNode, field: string, depth = 0): Element | null {
+  const direct = root.querySelector('.now-form-field-label, label');
+  if (direct) return direct;
+  if (depth >= 6) return null;
+  for (const el of root.querySelectorAll('*')) {
+    if (!el.shadowRoot) continue;
+    const other = el.getAttribute('name');
+    if (WS_FIELD.test(el.tagName.toLowerCase()) && other && other !== field) continue;
+    const found = findWorkspaceLabel(el.shadowRoot, field, depth + 1);
+    if (found) return found;
+  }
+  return null;
 }
 
 let wsTimer: number | undefined;
@@ -410,6 +504,9 @@ function scheduleWorkspaceScan(): void {
 // Mudanças dentro de shadow roots não chegam ao MutationObserver do documento:
 // varre após cliques (troca de aba "Details"), após navegação e algumas vezes no início.
 document.addEventListener('click', scheduleWorkspaceScan, true);
+// O Workspace monta os campos conforme a rolagem: sem isto, os de baixo só ganhavam ícone depois de um clique.
+// `wheel` atravessa shadow DOM (o `scroll` de dentro dele não chega ao documento).
+document.addEventListener('wheel', scheduleWorkspaceScan, { capture: true, passive: true });
 for (const ms of [1500, 4000, 8000, 15000]) window.setTimeout(decorateWorkspace, ms);
 
 // Reage a navegação dentro da página (Workspace é SPA) e a formulários que carregam depois.
@@ -437,7 +534,8 @@ function checkUrl(): void {
   if (!checkContext() || location.href === lastHref) return;
   lastHref = location.href;
   const fromUrl = contextFromUrl(location.href);
-  ctx = { ...ctx, table: fromUrl.table, sysId: fromUrl.sysId, surface: fromUrl.surface ?? ctx.surface };
+  // O número lido do formulário era do registro anterior: trocou o sys_id, ele sai (agora é ele que vai no investigate).
+  ctx = { ...ctx, table: fromUrl.table, sysId: fromUrl.sysId, display: fromUrl.sysId === ctx.sysId ? ctx.display : undefined, surface: fromUrl.surface ?? ctx.surface };
   pushContext();
   document.dispatchEvent(new CustomEvent('trail:request-context'));
   scheduleWorkspaceScan();
@@ -445,9 +543,7 @@ function checkUrl(): void {
 }
 const urlTimer = window.setInterval(checkUrl, 700);
 addEventListener('popstate', checkUrl);
-decorateForm();
-decorateList();
-decoratePortal();
+// A primeira decoração (formulário, lista, portal) roda quando as preferências chegam, lá em cima no loadPrefs.
 
 // Janela "lado a lado" pedida pelo painel: desenhada só no quadro de cima, por cima da página inteira.
 function onRuntimeMessage(m: { type?: string; tabId?: number; origin?: string } & Partial<DiffWindowRequest>, _s: chrome.runtime.MessageSender, reply: (response?: unknown) => void): void {

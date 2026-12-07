@@ -312,10 +312,10 @@ function evalTerm(t: QueryTerm, rec: Record<string, string> | undefined, ctx: Ct
   else vals = t.op === 'IN' || t.op === 'NOT IN' ? t.value.value.split(',').map((x) => x.trim()) : [t.value.value];
   const list = t.value.kind === 'my_groups';
   switch (t.op) {
-    case '=': return list ? vals.includes(v) : sameVal(v, vals[0]);
-    case '!=': return list ? !vals.includes(v) : !sameVal(v, vals[0]);
-    case 'IN': return vals.some((x) => sameVal(v, x));
-    case 'NOT IN': return !vals.some((x) => sameVal(v, x));
+    case '=': return list ? vals.includes(v) : sameVal(v, vals[0], 'stored');
+    case '!=': return list ? !vals.includes(v) : !sameVal(v, vals[0], 'stored');
+    case 'IN': return vals.some((x) => sameVal(v, x, 'stored'));
+    case 'NOT IN': return !vals.some((x) => sameVal(v, x, 'stored'));
     case 'LIKE': case 'CONTAINS': return vals.some((x) => v.includes(x));
     case 'NOTLIKE': case 'DOES NOT CONTAIN': return !vals.some((x) => v.includes(x));
     case 'STARTSWITH': return v.startsWith(vals[0] ?? '');

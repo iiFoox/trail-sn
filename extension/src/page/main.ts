@@ -13,7 +13,7 @@
     g_tz?: string;
     NOW?: { user_name?: string; language?: string };
     g_form?: {
-      getTableName?: () => string; getUniqueValue?: () => string;
+      getTableName?: () => string; getUniqueValue?: () => string; isNewRecord?: () => boolean;
       getControl?: (f: string) => HTMLElement | null; isMandatory?: (f: string) => boolean; hasField?: (f: string) => boolean;
       /** UI16: isReadOnly(ge, control) — com um nome de campo (sem control) responde sempre true. Outros g_form: isReadOnly(campo). */
       isReadOnly?: (...args: unknown[]) => boolean; getGlideUIElement?: (f: string) => unknown;
@@ -21,7 +21,14 @@
     };
   };
 
+  /** O g_ck da última publicação, para perceber quando a sessão troca o token com a página aberta. */
+  let lastToken: string | undefined;
+
   function publish(): void {
+    lastToken = w.g_ck;
+    // Registro novo, ainda não gravado: o getUniqueValue devolve o id já reservado para ele, mas esse registro não
+    // existe na instância. Publicado, o formulário ganhava ícones e a investigação acabava em "registro não encontrado".
+    const isNew = safe(() => w.g_form?.isNewRecord?.()) === true;
     const detail = {
       token: w.g_ck || undefined,
       userName: w.NOW?.user_name,
@@ -29,9 +36,11 @@
       // Fuso do usuário no ServiceNow (ex.: America/Los_Angeles): o histórico do formulário mostra datas nele.
       timeZone: w.g_user_timezone || w.g_tz || undefined,
       table: safe(() => w.g_form?.getTableName?.()),
-      sysId: safe(() => w.g_form?.getUniqueValue?.()),
+      sysId: isNew ? undefined : safe(() => w.g_form?.getUniqueValue?.()),
+      // Avisa o content script, que senão ficaria com o sys_id que às vezes vem na URL do registro novo.
+      newRecord: isNew || undefined,
       // Número do registro (INC0010001) para o painel mostrar qual registro está aberto.
-      display: safe(() => (w.g_form as unknown as { getValue?: (f: string) => string } | undefined)?.getValue?.('number')) || safe(() => (w.g_form as unknown as { getDisplayValue?: () => string } | undefined)?.getDisplayValue?.()) || undefined,
+      display: isNew ? undefined : safe(() => (w.g_form as unknown as { getValue?: (f: string) => string } | undefined)?.getValue?.('number')) || safe(() => (w.g_form as unknown as { getDisplayValue?: () => string } | undefined)?.getDisplayValue?.()) || undefined,
     };
     document.dispatchEvent(new CustomEvent('trail:context', { detail }));
   }
@@ -111,4 +120,10 @@
   let tries = 0;
   const timer = setInterval(() => { publish(); if (++tries >= 5) clearInterval(timer); }, 800);
   document.addEventListener('trail:request-context', publish);
+  // O token da sessão (g_ck) pode trocar com a página aberta (sessão renovada, login refeito em outra aba). Sem
+  // relógio permanente: uma comparação quando a pessoa volta para a aba ou para a janela; e o content script pede o
+  // contexto de novo (trail:request-context) antes de cada investigação, então o clique sempre leva o token atual.
+  const recheck = (): void => { if (document.visibilityState === 'visible' && w.g_ck !== lastToken) publish(); };
+  document.addEventListener('visibilitychange', recheck);
+  window.addEventListener('focus', recheck);
 })();

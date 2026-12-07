@@ -4,7 +4,7 @@ import type { Evidence, Investigation, Timeline } from '@trail/core';
 import '../shared/ui.css';
 import './report.css';
 import { getPrefs } from '../shared/prefs';
-import { t } from '../shared/i18n';
+import { fmt, t } from '../shared/i18n';
 import { TrailMark, typeGlyph } from '../shared/icons';
 import { recordLink } from '../shared/instances';
 import { send } from '../shared/messages';
@@ -19,7 +19,12 @@ const P = s.p;
 const locale = getPrefs().lang === 'en' ? 'en-US' : 'pt-BR';
 document.documentElement.lang = locale;
 document.title = s.reportTitle;
-type Payload = { r: Investigation; sel: number; origin: string };
+import { setDisplayTimeZone } from '../shared/tz';
+import { et, gapLabel } from '../shared/engineText';
+
+let printed = false;
+
+type Payload = { r: Investigation; sel: number; origin: string; tz?: string };
 
 const gradeClass = (g: string) => (g === 'confirmed' ? 'hi' : g === 'probable' ? 'md' : 'lo');
 
@@ -33,13 +38,15 @@ function whyLost(e: Evidence, field: string, day: string): string {
 /** Relatório para imprimir ou salvar em PDF: capa, veredito, linha do tempo, provas, diferença, descartados e histórico. */
 function Report() {
   const [d, setD] = useState<Payload>();
+  const [gone, setGone] = useState(false);
   const [tl, setTl] = useState<Timeline | null>(null);
   useEffect(() => {
     const k = new URLSearchParams(location.search).get('k') ?? '';
     void chrome.storage.session.get(k).then(async (o) => {
       const p = o[k] as Payload | undefined;
+      setDisplayTimeZone(p?.tz);
       setD(p);
-      if (!p) return;
+      if (!p) { setGone(true); return; }
       document.title = `Trail · ${p.r.target.display} · ${humanField(p.r.target.field)}`;
       // Histórico do registro: tenta por alguns segundos; se não vier, o relatório sai sem ele.
       const hist = await Promise.race([
@@ -47,7 +54,8 @@ function Report() {
         new Promise<null>((r) => setTimeout(() => r(null), 7000)),
       ]);
       if (hist && !(hist as { error?: string }).error && Array.isArray(hist.saves)) setTl(hist);
-      setTimeout(() => window.print(), 700);
+      // Só imprime sozinho se a pessoa ainda não clicou em imprimir (o histórico pode levar alguns segundos).
+      setTimeout(() => { if (!printed) { printed = true; window.print(); } }, 700);
     });
   }, []);
   useEffect(() => {
@@ -60,7 +68,7 @@ function Report() {
     return () => st.remove();
   }, [d]);
 
-  if (!d) return <main class="rpt">…</main>;
+  if (!d) return <main class="rpt">{gone ? s.handoffGone : '…'}</main>;
   const { r, origin } = d;
   const c = r.changes[d.sel] ?? r.changes[0]!;
   const field = humanField(r.target.field);
@@ -75,13 +83,13 @@ function Report() {
 
   return (
     <main class="rpt">
-      <div class="toolbar noprint"><button class="btn primary" onClick={() => window.print()}>{P.rpPrint}</button></div>
+      <div class="toolbar noprint"><button class="btn primary" onClick={() => { printed = true; window.print(); }}>{P.rpPrint}</button></div>
 
       {/* Capa */}
       <header class="cover">
         <div class="brand"><span class="mark"><TrailMark /></span><span>Trail</span></div>
         <div class="kicker">{P.rpCover}</div>
-        <h1><a href={recordLink(origin, r.target.table, r.target.sysId)}>{r.target.display}</a></h1>
+        <h1><a href={recordLink(origin, r.target.table, r.target.sysId)} target="_blank" rel="noreferrer">{r.target.display}</a></h1>
         {r.target.title && <div class="ttl">{r.target.title}</div>}
         <dl class="meta">
           <div><dt>{P.rpField}</dt><dd>{field} <code>{r.target.field}</code></dd></div>
@@ -104,7 +112,7 @@ function Report() {
           <div class="vwho">
             <span class="lbl">{P.rpVerdict}</span>
             <div class="row"><span class="ic">{typeGlyph[top.type]}</span>
-              <div class="grow"><b>{top.artifact.name}</b><div class="sub">{s.type[top.type]}</div>
+              <div class="grow"><b>{et(top.artifact.name)}</b><div class="sub">{s.type[top.type]}</div>
                 {top.artifact.sysId && top.artifact.table && <a class="lnk" href={recordLink(origin, top.artifact.table, top.artifact.sysId)}>{P.rpOpen} ↗</a>}</div>
             </div>
             <div class={`gauge ${gradeClass(top.grade)}`}>
@@ -170,7 +178,7 @@ function Report() {
           <table class="ev disc">
             <thead><tr><th>{P.rpVerdict}</th><th>{P.rpWhyLost}</th><th class="n">{P.rpPts}</th></tr></thead>
             <tbody>{discarded.map((e) => (
-              <tr><td><b>{e.artifact.name}</b><div class="sub">{s.type[e.type]}</div></td><td>{whyLost(e, field, day)}{e.gaps[0] ? <div class="sub">{localizeTimes(e.gaps[0], day)}</div> : null}</td><td class="n">{e.score}</td></tr>
+              <tr><td><b>{et(e.artifact.name)}</b><div class="sub">{s.type[e.type]}</div></td><td>{whyLost(e, field, day)}{e.gaps[0] ? <div class="sub">{localizeTimes(e.gaps[0], day)}</div> : null}</td><td class="n">{e.score}</td></tr>
             ))}</tbody>
           </table>
         </section>
@@ -186,7 +194,7 @@ function Report() {
 
       {/* Lacunas da investigação */}
       {(r.gaps.length > 0 || c.notes.length > 0) && (
-        <section class="blk"><h2>{P.rpDenied}</h2><ul class="plain">{[...r.gaps, ...c.notes].map((g) => <li><code>{g}</code></li>)}</ul></section>
+        <section class="blk"><h2>{P.rpDenied}</h2><ul class="plain">{[...r.gaps.map((g) => gapLabel(g, getPrefs().lang)), ...c.notes.map((n) => (n.startsWith('traces_expired:') ? fmt(s.tracesExpired, { table: n.slice('traces_expired:'.length) }) : n))].map((g) => <li><code>{g}</code></li>)}</ul></section>
       )}
 
       {/* Histórico do campo */}
@@ -196,7 +204,7 @@ function Report() {
           <table class="ev">
             <tbody>{r.changes.map((ch, i) => (
               <tr class={i === d.sel ? 'sel' : ''}><td class="nw">{when(ch.at)}</td><td>{valueLabel(r, ch.oldValue) || P.tlEmptyValue} → <b>{valueLabel(r, ch.newValue) || P.tlEmptyValue}</b></td>
-                <td>{ch.evidence[0] ? <>{ch.evidence[0].artifact.name} <span class={`pill ${gradeClass(ch.evidence[0].grade)}`}>{P.certainty[ch.evidence[0].grade]}</span></> : '—'}</td></tr>
+                <td>{ch.evidence[0] ? <>{et(ch.evidence[0].artifact.name)} <span class={`pill ${gradeClass(ch.evidence[0].grade)}`}>{P.certainty[ch.evidence[0].grade]}</span></> : '—'}</td></tr>
             ))}</tbody>
           </table>
         </section>

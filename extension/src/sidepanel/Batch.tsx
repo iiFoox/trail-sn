@@ -19,8 +19,12 @@ import { Val } from './Val';
 import { ErrorMsg } from './ErrorMsg';
 import { FormStates } from './FieldLock';
 import { Fold } from './Fold';
+import { et } from '../shared/engineText';
 
+import { tzOpt } from '../shared/tz';
 const P = t(getPrefs().lang).p;
+/** Horário do CSV no fuso do painel (o do usuário no ServiceNow), com data completa: antes saía em UTC cru. */
+const csvTime = (utc: string): string => { const d = new Date(utc.replace(' ', 'T') + 'Z'); return isNaN(d.getTime()) ? utc : d.toLocaleString(getPrefs().lang === 'en' ? 'en-US' : 'pt-BR', { ...tzOpt() }); };
 type B = NonNullable<TabState['batch']>;
 type SaveGroup = { key: string; at: string; cause: BatchItem['cause']; user: string; items: BatchItem[] };
 
@@ -42,13 +46,13 @@ function saveTitle(group: SaveGroup, rec: boolean): string {
   if (!cause) return P.noTrace;
   if (cause.type === 'user_action') {
     const label = rec ? (group.items.length === 1 ? P.btGroupField : P.btGroupFields) : (group.items.length === 1 ? P.btGroupRecord : P.btGroupRecords);
-    return fmt(label, { who: cause.name || group.user, n: group.items.length });
+    return fmt(label, { who: et(cause.name ?? '') || group.user, n: group.items.length });
   }
   const kind = ((P.kind as Record<string, string>)[cause.type] ?? P.btGroupAutomation).split(' · ')[0] ?? P.btGroupAutomation;
-  return fmt(P.btGroupNamed, { kind, name: cause.name });
+  return fmt(P.btGroupNamed, { kind, name: et(cause.name ?? '') });
 }
 
-export function Batch({ b, origin, onOpen, advanced = false }: { b: B; origin: string; onOpen: (sysId: string, field?: string) => void; /** Modo avançado: no registro inteiro, os campos bloqueados, obrigatórios ou escondidos (recolhido). */ advanced?: boolean }) {
+export function Batch({ b, origin, onOpen, onCancel, advanced = false }: { b: B; origin: string; onOpen: (sysId: string, field?: string) => void; /** Cancela a análise em andamento (o que já saiu fica). */ onCancel?: () => void; /** Modo avançado: no registro inteiro, os campos bloqueados, obrigatórios ou escondidos (recolhido). */ advanced?: boolean }) {
   const rec = b.kind === 'fields';
   const [filter, setFilter] = useState('');
   const groups = useMemo(() => groupBatch(b.items), [b.items]);
@@ -68,7 +72,7 @@ export function Batch({ b, origin, onOpen, advanced = false }: { b: B; origin: s
   const pct = b.items.length ? Math.round((done / b.items.length) * 100) : 0;
 
   const download = () => {
-    const blob = new Blob([batchCsv(b.items, P.btCsvHeader as string[])], { type: 'text/csv;charset=utf-8' });
+    const blob = new Blob([batchCsv(b.items, (P.btCsvHeader as string[]).map((h) => h.replace(' (UTC)', '')), { time: csvTime, separator: getPrefs().lang === 'en' ? ',' : ';' })], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `trail-${b.display ?? b.table}-${rec ? 'registro' : b.field}-${new Date().toISOString().slice(0, 10)}.csv`;
@@ -110,7 +114,7 @@ export function Batch({ b, origin, onOpen, advanced = false }: { b: B; origin: s
       )}
 
       {/* Enquanto analisa: a mesma animação da investigação de um campo; os resultados entram embaixo. */}
-      {running && b.error === undefined && <Loading steps={(rec ? P.btRecSteps : P.btSteps) as string[]} />}
+      {running && b.error === undefined && <Loading steps={(rec ? P.btRecSteps : P.btSteps) as string[]} startedAt={b.startedAt} {...(onCancel ? { onCancel } : {})} />}
       {(rows.length > 0 || pending.length > 0) && <div class="muted small">{P.btOpenHint}</div>}
       <div class="hist bt-list">
         {saves.map((group, i) => {

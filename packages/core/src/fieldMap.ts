@@ -4,7 +4,7 @@
  */
 import type { RestClient } from './client/RestClient';
 import { writtenFields } from './conflicts';
-import { assignedLiterals, decodeFlowValues, humanQuery, isDynamicFlowValue, parseFieldValues, trackedQuery, walkHierarchy } from './util';
+import { assignedLiterals, clientScriptsHere, decodeFlowValues, GLOBAL_RULES_LIMIT, humanQuery, isDynamicFlowValue, parseFieldValues, trackedQuery, walkHierarchy, withGlobalRules } from './util';
 import type { Row } from './types';
 
 export type MapLane = 'client' | 'before' | 'after' | 'async' | 'other';
@@ -29,7 +29,14 @@ export interface FieldMap {
   timing: { totalMs: number; calls: number };
 }
 
-export interface SharedQuery { table: string; query: string; fields: string[]; limit: number }
+export interface SharedQuery {
+  table: string; query: string; fields: string[]; limit: number;
+  /** A lista de nomes da consulta passou do limite e veio cortada: quem consulta avisa que o resultado pode faltar. */
+  cut?: boolean;
+}
+const BR_FIELDS = ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update', 'action_delete', 'action_query'];
+/** Script includes chamados pelas regras que entram na consulta por nome. */
+const SI_NAMES_MAX = 60;
 /**
  * Consultas que o "Quem grava" e o "Quem depende" fazem iguais, para o `SharedClient` ler cada uma uma vez só.
  * São mais largas do que o "Quem grava" precisa (ex.: client scripts do onChange do campo, policies com o campo na
@@ -38,15 +45,19 @@ export interface SharedQuery { table: string; query: string; fields: string[]; l
 export function sharedQueries(tables: string[], field: string) {
   const inT = `IN${tables.join(',')}`;
   return {
-    businessRules: { table: 'sys_script', query: `collection${inT}^active=true`, fields: ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update', 'action_delete', 'action_query'], limit: 1000 },
-    clientScripts: { table: 'sys_script_client', query: `table${inT}^active=true^field=${field}^ORscriptLIKE${field}`, fields: ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type'], limit: 300 },
+    businessRules: { table: 'sys_script', query: `collection${inT}^active=true`, fields: BR_FIELDS, limit: 1000 },
+    // Regras da pseudo-tabela `global` (instâncias antigas): rodam em toda tabela. Consulta à parte, para não tirarem as
+    // regras da própria tabela do limite acima; é opcional (sem resposta, o resultado vale sem elas).
+    globalRules: { table: 'sys_script', query: 'collection=global^active=true', fields: BR_FIELDS, limit: GLOBAL_RULES_LIMIT },
+    clientScripts: { table: 'sys_script_client', query: `table${inT}^active=true^field=${field}^ORscriptLIKE${field}`, fields: ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type', 'applies_extended'], limit: 300 },
     uiPolicies: { table: 'sys_ui_policy', query: `table${inT}^active=true^conditionsLIKE${field}^ORscript_trueLIKE${field}^ORscript_falseLIKE${field}`, fields: ['sys_id', 'short_description', 'table', 'conditions', 'run_scripts', 'script_true', 'script_false', 'reverse_if_false', 'on_load', 'ui_type', 'order'], limit: 300 },
     uiActions: { table: 'sys_ui_action', query: `table${inT}^active=true^scriptLIKE${field}^ORconditionLIKE${field}`, fields: ['sys_id', 'name', 'table', 'script', 'condition', 'order'], limit: 300 },
     // Só os script includes que as regras chamam, pelo nome: por conteúdo (scriptLIKE<campo>), um campo como state casava
     // com milhares e vinham 200 scripts inteiros (vários MB). Os dois módulos acham os mesmos nomes nas mesmas regras.
     scriptIncludes: (brs: Row[]): SharedQuery | undefined => {
-      const names = calledScriptIncludes(brs);
-      return names.length ? { table: 'sys_script_include', query: `active=true^nameIN${names.join(',')}`, fields: ['sys_id', 'name', 'script'], limit: names.length } : undefined;
+      const all = allCalledScriptIncludes(brs);
+      const names = all.slice(0, SI_NAMES_MAX);
+      return names.length ? { table: 'sys_script_include', query: `active=true^nameIN${names.join(',')}`, fields: ['sys_id', 'name', 'script'], limit: names.length, ...(all.length > SI_NAMES_MAX ? { cut: true } : {}) } : undefined;
     },
     assignmentRules: { table: 'sysrule_assignment', query: `active=true^table${inT}`, fields: ['sys_id', 'name', 'table', 'condition', 'group', 'user', 'order'], limit: 200 },
     flowTriggers: { table: 'sys_hub_trigger_instance_v2', query: 'flow.active=true^flow.sys_class_name=sys_hub_flow^trigger_typeSTARTSWITHrecord', fields: ['flow', 'flow.name', 'trigger_type', 'trigger_inputs'], limit: 200 },
@@ -58,9 +69,13 @@ export function sharedQueries(tables: string[], field: string) {
 const NOT_SI = /^(Glide|GlideRecord|GlideAggregate|GlideDateTime|GlideDuration|GlideSysAttachment|JSON|Math|Object|String|Array|Date|Number|RegExp|Boolean|Packages|XMLDocument2?|SNC|Class|ArrayUtil|TableUtils)$|^Glide/;
 /** Nomes de script include citados nas regras (`new X(`, `X.metodo(`, com ou sem `global.`), em ordem, no máximo 60. */
 export function calledScriptIncludes(brs: Row[]): string[] {
+  return allCalledScriptIncludes(brs).slice(0, SI_NAMES_MAX);
+}
+/** Todos os nomes, sem o corte: quem consulta precisa saber quando o corte tirou algum. */
+function allCalledScriptIncludes(brs: Row[]): string[] {
   const names = new Set<string>();
   for (const b of brs) for (const m of (b.script ?? '').matchAll(/(?:\bnew\s+|(?<![\w.]))(?:global\.)?([A-Z][A-Za-z0-9_]+)\s*(?:\(|\.\s*[a-zA-Z_]\w*\s*\()/g)) if (!NOT_SI.test(m[1]!)) names.add(m[1]!);
-  return [...names].sort().slice(0, 60);
+  return [...names].sort();
 }
 
 /** Sobe a hierarquia da tabela (incident → task). Com o `SharedClient`, as consultas são reaproveitadas. */
@@ -68,33 +83,43 @@ export async function tableHierarchy(q: (t: string, query: string, fields: strin
   return (await walkHierarchy(q, table)).tables;
 }
 
-export async function fieldMap(client: RestClient, target: { table: string; field: string }): Promise<FieldMap> {
+export async function fieldMap(client: RestClient, target: { table: string; field: string }, opts: { /** Língua da interface: só as palavras da condição ("e", "muda") mudam; campos e valores ficam como na instância. */ lang?: 'pt' | 'en' } = {}): Promise<FieldMap> {
+  const lang = opts.lang ?? 'pt';
   const started = Date.now();
   const calls0 = client.calls;
   // Fonte que não respondeu vira lista vazia, mas fica anotada: o painel avisa que o mapa pode estar incompleto.
-  const { q, missing } = trackedQuery(client);
+  const { q, missing, mark } = trackedQuery(client);
   const { table, field } = target;
-  const tables = await tableHierarchy(q, table);
+  const { tables, gap } = await walkHierarchy(q, table);
+  // Hierarquia cortada: o que vem das tabelas-mãe (regras de task) pode ter ficado de fora do mapa.
+  if (gap) mark('sys_db_object');
   const isAssign = field === 'assignment_group' || field === 'assigned_to';
   const S = sharedQueries(tables, field);
   const run = (x: SharedQuery) => q(x.table, x.query, x.fields, x.limit);
+  // Listas da tabela (regras, scripts, policies, botões, gatilhos de flow): no limite da consulta, o que passou dele não
+  // entrou no mapa, e o painel avisa. Os gatilhos de flow são os da instância inteira, então 200 enche fácil.
+  const whole = (x: SharedQuery) => run(x).then((rows) => { if (rows.length >= x.limit) mark(x.table); return rows; });
   const inT = `IN${tables.join(',')}`;
-  // As regras vão uma vez só: delas saem os script includes que elas chamam.
-  const brsP = run(S.businessRules);
+  // As regras vão uma vez só: delas saem os script includes que elas chamam. As da pseudo-tabela global entram junto,
+  // por uma consulta opcional (direto no cliente: sem resposta, não vira fonte que faltou).
+  const globalP = client.query({ ...S.globalRules, optional: true }).then((r) => r.rows, () => [] as Row[]);
+  const brsP = Promise.all([whole(S.businessRules), globalP]).then(([own, global]) => withGlobalRules(own, global));
   const [brs, cs, pols, dls, rules, uas, sis, jobs, entries, triggers] = await Promise.all([
     brsP,
-    run(S.clientScripts),
-    run(S.uiPolicies),
+    whole(S.clientScripts).then((r) => clientScriptsHere(r, table)),
+    whole(S.uiPolicies),
     q('dl_definition_rel_set', `source_table_field=${field}^dl_definition.active=true^dl_definition.source_table${inT}`, ['dl_definition', 'dl_definition.name', 'dl_definition.source_table', 'dl_definition.run_on_form_change', 'dl_definition.run_on_update'], 50),
-    isAssign ? run(S.assignmentRules) : Promise.resolve([] as Row[]),
-    run(S.uiActions),
-    brsP.then((b) => { const x = S.scriptIncludes(b); return x ? run(x) : []; }),
+    isAssign ? whole(S.assignmentRules) : Promise.resolve([] as Row[]),
+    whole(S.uiActions),
+    // Mais script includes chamados do que a consulta leva: parte ficou sem conferir.
+    brsP.then((b) => { const x = S.scriptIncludes(b); if (x?.cut) mark('sys_script_include'); return x ? run(x) : []; }),
     q('sysauto_script', `active=true^scriptLIKE${field}^scriptLIKE${table}`, ['sys_id', 'name', 'script', 'run_type', 'run_time', 'run_dayofweek'], 50),
     q('sys_transform_entry', `target_table${inT}^target_field=${field}^map.active=true`, ['map', 'map.name', 'source_field', 'use_source_script', 'target_table'], 50),
-    run(S.flowTriggers),
+    whole(S.flowTriggers),
   ]);
   const items: MapItem[] = [];
-  const writes = (script: string | undefined, template?: string) => writtenFields(script, template).includes(field);
+  // Com a hierarquia: `gr.setValue('campo', ...)` num GlideRecord de outra tabela não é gravação neste campo.
+  const writes = (script: string | undefined, template?: string) => writtenFields(script, template, tables).includes(field);
   const lits = (script: string | undefined) => assignedLiterals(script, field) ?? [];
   const short = (s: string | undefined, n = 90) => { const t = (s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 
@@ -106,7 +131,7 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
     if (p.run_scripts !== 'true') continue;
     const both = [p.script_true, p.script_false].filter((x) => new RegExp(`setValue\\(\\s*['"]${field}['"]`).test(x ?? ''));
     if (!both.length) continue;
-    items.push({ lane: 'client', kind: 'ui_policy', name: p.short_description ?? '?', table: 'sys_ui_policy', ...(p.sys_id ? { sysId: p.sys_id } : {}), on: p.table ?? '', order: Number(p.order ?? 100), when: short(humanQuery(p.conditions)) || 'sempre', values: both.flatMap((x) => lits(x)) });
+    items.push({ lane: 'client', kind: 'ui_policy', name: p.short_description ?? '?', table: 'sys_ui_policy', ...(p.sys_id ? { sysId: p.sys_id } : {}), on: p.table ?? '', order: Number(p.order ?? 100), when: short(humanQuery(p.conditions, lang)) || 'sempre', values: both.flatMap((x) => lits(x)) });
   }
   for (const d of dls) {
     const base = { name: d['dl_definition.name'] || 'Data lookup', table: 'dl_definition', ...(d.dl_definition ? { sysId: d.dl_definition } : {}), on: d['dl_definition.source_table'] ?? '', order: 0, values: [] as string[] };
@@ -117,7 +142,7 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
   for (const b of brs) {
     const lane: MapLane = (b.when ?? '').startsWith('async') ? 'async' : b.when === 'after' ? 'after' : b.when === 'before' ? 'before' : 'other';
     const ops = [b.action_insert === 'true' ? 'insert' : '', b.action_update === 'true' ? 'update' : ''].filter(Boolean).join('/');
-    const when = [ops, short(humanQuery(b.filter_condition)), short(b.condition)].filter(Boolean).join(' · ') || 'sempre';
+    const when = [ops, short(humanQuery(b.filter_condition, lang)), short(b.condition)].filter(Boolean).join(' · ') || 'sempre';
     if (writes(b.script, b.template)) {
       const tv = parseFieldValues(b.template)[field];
       items.push({ lane, kind: lane === 'async' ? 'br_async' : lane === 'after' ? 'br_after' : 'br_before', name: b.name ?? '?', table: 'sys_script', ...(b.sys_id ? { sysId: b.sys_id } : {}), on: b.collection ?? '', order: Number(b.order ?? 100), when, values: tv !== undefined ? [tv] : lits(b.script) });
@@ -129,7 +154,7 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
   for (const r of rules) {
     const v = field === 'assignment_group' ? r.group : r.user;
     if (!v) continue;
-    items.push({ lane: 'before', kind: 'assignment_rule', name: r.name ?? '?', table: 'sysrule_assignment', ...(r.sys_id ? { sysId: r.sys_id } : {}), on: r.table ?? '', order: Number(r.order ?? 100), when: `${short(humanQuery(r.condition)) || 'sempre'} · com o campo vazio`, values: [v] });
+    items.push({ lane: 'before', kind: 'assignment_rule', name: r.name ?? '?', table: 'sysrule_assignment', ...(r.sys_id ? { sysId: r.sys_id } : {}), on: r.table ?? '', order: Number(r.order ?? 100), when: `${short(humanQuery(r.condition, lang)) || 'sempre'} · com o campo vazio`, values: [v] });
   }
   for (const u of uas) {
     if (!writes(u.script)) continue;

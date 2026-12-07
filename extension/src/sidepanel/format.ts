@@ -6,6 +6,7 @@ import type { Change, Evidence, Investigation, TraceItem } from '@trail/core';
 import { fmt, t } from '../shared/i18n';
 import { getPrefs } from '../shared/prefs';
 import { dayNumber, tzOpt } from '../shared/tz';
+import { engineText } from '../shared/engineText';
 
 export const lang = getPrefs().lang;
 const s = t(lang);
@@ -30,7 +31,9 @@ export function parts(utc: string): { date: string; time: string; full: string; 
   const d = new Date(utc.replace(' ', 'T') + 'Z');
   if (isNaN(d.getTime())) return { date: utc, time: '', full: utc, rel: '' };
   const loc = lang === 'en' ? 'en-US' : 'pt-BR';
-  const date = d.toLocaleDateString(loc, { day: '2-digit', month: '2-digit', ...tzOpt() });
+  // Mudança de outro ano leva o ano: "17/10" de 2023 lia-se como deste ano.
+  const otherYear = d.getUTCFullYear() !== new Date().getUTCFullYear();
+  const date = d.toLocaleDateString(loc, { day: '2-digit', month: '2-digit', ...(otherYear ? { year: 'numeric' as const } : {}), ...tzOpt() });
   const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', ...tzOpt() });
   const sec = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', second: '2-digit', ...tzOpt() });
   const diff = dayNumber(new Date()) - dayNumber(d);
@@ -60,7 +63,8 @@ export function secs(ms: number): string {
 
 /** O motor escreve horários em UTC; o painel mostra tudo no fuso de quem lê. */
 export function localizeTimes(text: string, dayUtc: string): string {
-  const out = text.replace(/(\d{4}-\d{2}-\d{2} )?\b(\d{2}:\d{2}:\d{2})\b/g, (m, d: string | undefined, h: string) => {
+  // As frases do motor vêm em português: na interface em inglês, saem em inglês.
+  const out = engineText(text, lang).replace(/(\d{4}-\d{2}-\d{2} )?\b(\d{2}:\d{2}:\d{2})\b/g, (m, d: string | undefined, h: string) => {
     if (d) { const p = parts(d + h); return `${p.date} ${p.full}`; }
     return dayUtc ? parts(`${dayUtc} ${h}`).full : m;
   });
@@ -73,7 +77,7 @@ export function factText(kind: string, field: string): string {
 
 export function traceTitle(r: Investigation, c: Change, it: TraceItem, field: string): string {
   const key = it.kind === 'form' && it.label === 'Workspace' ? 'formWs' : it.kind;
-  return fmt((P.tr as Record<string, string>)[key] ?? it.kind, { user: it.user ?? '', label: it.label, field, old: valueLabel(r, c.oldValue), new: valueLabel(r, c.newValue) });
+  return fmt((P.tr as Record<string, string>)[key] ?? it.kind, { user: it.user ?? '', label: engineText(it.label ?? '', lang), field, old: valueLabel(r, c.oldValue), new: valueLabel(r, c.newValue) });
 }
 
 /**

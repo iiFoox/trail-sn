@@ -1192,3 +1192,13 @@ details.box.fold2 > summary h4 > .grow { display: block; }
 .vr-val { overflow-wrap: anywhere; }
 .vr-val .del { background: color-mix(in srgb, #ef5b6b 13%, transparent); border-radius: 4px; padding: 0 4px; }
 .vr-val .add { background: color-mix(in srgb, #3ecf8e 13%, transparent); border-radius: 4px; padding: 0 4px; }
+
+/* Revisão 1.4.9: foco de teclado visível em todo controle. Várias regras usam `all: unset` (abas, segmentos, linhas
+   do histórico, chips) e apagavam o contorno do :focus-visible lá de cima. Fica por último e com !important. */
+button:focus-visible, summary:focus-visible, a:focus-visible, [role="button"]:focus-visible, [role="tab"]:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--focus) !important; outline-offset: 1px;
+}
+
+/* Revisão 1.4.9: com sete abas a barra rola para o lado; o degradê na borda direita avisa que há mais abas. */
+.seg-tabs.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); }
+.tabkeep[hidden] { display: none; }

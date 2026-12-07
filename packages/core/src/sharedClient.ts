@@ -37,7 +37,8 @@ export class SharedClient implements RestClient {
       // e repetir só somava carga justo quando a instância estava lenta.
       p = timedQuery({ query: (r) => this.inner.query(r).catch(() => ({ rows: [], status: 0, access: 'unknown' as AccessState })) }, req, this.timeoutMs)
         .then((r) => {
-          this.note(req.table, r.access);
+          // Consulta opcional (regras da pseudo-tabela global): a falta dela não vira fonte lenta nem negada.
+          if (!req.optional) this.note(req.table, r.access);
           // Erro (500, rede, página de login) não fica guardado: quem repetir vai à instância. Prazo continua guardado.
           if (r.access === 'unknown') this.memo.delete(key);
           return r;

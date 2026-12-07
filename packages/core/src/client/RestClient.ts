@@ -13,6 +13,18 @@ export interface QueryRequest {
   timeoutMs?: number;
   /** Quem pediu desistiu: se a consulta ainda estiver na fila, sai dela sem ir à instância. */
   signal?: AbortSignal;
+  /**
+   * Aviso do cliente que tem fila de vagas: 'queued' assim que recebe a consulta (antes de qualquer espera) e 'sent'
+   * quando ela ganha a vaga e vai à instância. Quem conta prazo por fora (`timedQuery`) só começa a contar no 'sent';
+   * o cliente que não avisa é tratado como sem fila.
+   */
+  onGate?: (phase: 'queued' | 'sent') => void;
+  /**
+   * Consulta opcional (enriquece, mas o resultado vale sem ela): se não responder, quem guarda o estado das fontes
+   * (`SharedClient`) não marca a tabela como lenta nem negada, e a recusa dela não fica guardada pelo cliente (valeria
+   * para a consulta principal de mesmo formato).
+   */
+  optional?: boolean;
 }
 
 export interface QueryResult {

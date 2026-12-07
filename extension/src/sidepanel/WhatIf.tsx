@@ -12,6 +12,7 @@ import { Val } from './Val';
 import { ErrorMsg } from './ErrorMsg';
 import { Fold } from './Fold';
 import { Missing } from './Missing';
+import { et } from '../shared/engineText';
 
 const P = t(getPrefs().lang).p;
 const isDemo = new URLSearchParams(location.search).has('demo');
@@ -110,7 +111,7 @@ function Outcome({ res, r, origin }: { res: ChangePreview; r: Investigation; ori
       <div class="grow">
         <div>{s.sysId ? <a href={recordLink(origin, s.table, s.sysId)} target="_blank" rel="noreferrer">{s.name}</a> : s.name}</div>
         {s.writes.map((w) => <div class="small wi-w"><b>{fname(w.field)}</b> → <V f={w.field} v={w.value} cls="n" /></div>)}
-        <div class="det">{human(s.why)}{s.updatesAgain ? ` · ${P.wiAgain}` : ''}</div>
+        <div class="det">{et(human(s.why))}{s.updatesAgain ? ` · ${P.wiAgain}` : ''}</div>
       </div>
     </div>
   );
@@ -137,7 +138,7 @@ function Outcome({ res, r, origin }: { res: ChangePreview; r: Investigation; ori
       )}
       {res.skipped.length > 0 && (
         <Fold cls="wi-skipped" title={P.wiSkipped} count={res.skipped.length}>
-          {res.skipped.slice(0, 40).map((s) => <div class="li"><span class="ck x">–</span><div class="grow">{s.name}<div class="det">{human(s.why)}</div></div></div>)}
+          {res.skipped.slice(0, 40).map((s) => <div class="li"><span class="ck x">–</span><div class="grow">{s.name}<div class="det">{et(human(s.why))}</div></div></div>)}
         </Fold>
       )}
       <div class="muted small">{fmt(P.wiSummary, { n: res.steps.length, ms: res.timing.totalMs })}</div>

@@ -15,6 +15,11 @@ export interface PageContext {
   /** Fuso do usuário no ServiceNow (IANA), vindo do mundo MAIN. */
   timeZone?: string;
   surface: 'ui16' | 'workspace' | 'portal' | 'unknown';
+  /**
+   * De que quadro veio: 'top' (a página), 'main' (o quadro do formulário no UI16, gsft_main) ou 'sub' (qualquer outro
+   * iframe, como o de um modal com outro registro). Só 'top' e 'main' trocam o registro que a aba acompanha.
+   */
+  frame?: 'top' | 'main' | 'sub';
 }
 
 /**
@@ -37,7 +42,7 @@ export type Message =
   | { type: 'preview'; origin: string; target: { table: string; sysId: string; field: string; value: string }; language?: string; tabId?: number }
   | { type: 'field-state'; origin: string; target: { table: string; sysId: string; field: string }; observed?: import('@trail/core').FieldObserved; language?: string; tabId?: number }
   | { type: 'field-states'; origin: string; table: string; sysId: string; fields: { field: string; observed?: import('@trail/core').FieldObserved }[]; language?: string; tabId?: number }
-  | { type: 'open-panel'; mode?: import('./prefs').PanelMode }
+  | { type: 'open-panel'; mode?: import('./prefs').PanelMode; /** Do popup: a aba da instância (o popup pode estar aberto como aba própria). */ tabId?: number }
   | { type: 'float-get' }
   | { type: 'float-set'; open: boolean; min?: boolean }
   | { type: 'probe-auth'; origin: string }
@@ -46,6 +51,10 @@ export type Message =
   | { type: 'deactivate'; origin: string }
   | { type: 'clear-cache'; origin: string }
   | { type: 'open-diff-popup'; key: string }
+  /** Do resultado de um campo de volta para a lista ("Tudo que mudou" ou o lote) de onde ele foi aberto. */
+  | { type: 'back-to-batch'; tabId?: number }
+  /** Para a análise em andamento na aba (um campo, o registro inteiro ou o lote). */
+  | { type: 'cancel-run'; tabId?: number }
   // Telas novas (4 abas): cada uma chama um motor que já existe no core; todas só leem.
   | { type: 'field-rules'; origin: string; target: { table: string; field: string; sysId?: string }; language?: string; tabId?: number }
   | { type: 'simulate-value'; origin: string; target: { table: string; sysId: string; field: string; value: string }; language?: string; tabId?: number }

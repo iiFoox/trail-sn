@@ -50,6 +50,8 @@ export interface RecordFlows {
 }
 
 const SUBFLOW = 'sys_hub_sub_flow';
+/** Gatilhos de flow lidos da instância (todos os de registro, de qualquer tabela). */
+const TRIGGER_LIMIT = 300;
 
 export async function recordFlows(client: RestClient, target: { table: string; sysId: string }, opts: { lang?: 'pt' | 'en' } = {}): Promise<RecordFlows> {
   const started = Date.now();
@@ -66,14 +68,19 @@ export async function recordFlows(client: RestClient, target: { table: string; s
   const fails = failureLog();
 
   // Hierarquia da tabela: flows com gatilho em task também rodam em incident.
-  const { tables } = await walkHierarchy(q, target.table);
+  const { tables, gap } = await walkHierarchy(q, target.table);
+  // Hierarquia cortada: os flows com gatilho numa tabela-mãe (task) podem ter ficado de fora.
+  if (gap) fails.mark('sys_db_object');
 
   const [rootRuns, triggers] = await Promise.all([
     q('sys_flow_context', `source_record=${target.sysId}^ORDERBYDESCsys_created_on`,
       ['sys_id', 'name', 'state', 'flow', 'flow.sys_class_name', 'sys_created_on', 'sys_updated_on'], 100, 'runs'),
     q('sys_hub_trigger_instance_v2', 'flow.active=true^flow.sys_class_name=sys_hub_flow^trigger_typeSTARTSWITHrecord',
-      ['flow', 'flow.name', 'flow.sys_scope.name', 'trigger_type', 'trigger_inputs'], 300, 'definitions'),
+      ['flow', 'flow.name', 'flow.sys_scope.name', 'trigger_type', 'trigger_inputs'], TRIGGER_LIMIT, 'definitions'),
   ]);
+  // Os gatilhos são os da instância inteira (a tabela está dentro de `trigger_inputs`): no limite da consulta, um flow
+  // desta tabela pode ter ficado de fora, e o painel avisa.
+  if (triggers.length >= TRIGGER_LIMIT) fails.mark('sys_hub_trigger_instance_v2');
 
   // Execuções de subflow apontam source_record para o contexto do flow pai.
   // Buscamos por lotes e limitamos a profundidade para manter poucas chamadas.

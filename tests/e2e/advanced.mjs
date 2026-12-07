@@ -24,7 +24,7 @@ try {
   await page.goto(`${base}&field=state`);
   await page.waitForSelector('.seg-tabs button');
   out.tabsOff = await page.$$eval('.seg-tabs button', (bs) => bs.map((b) => b.textContent.replace(/\d+$/, '').trim()));
-  if (JSON.stringify(out.tabsOff) !== JSON.stringify(['Resposta', 'Rastro', 'Provas', 'Histórico', 'Flows', 'E se?'])) errors.push('abas do modo padrão diferentes da 1.0.0: ' + JSON.stringify(out.tabsOff));
+  if (JSON.stringify(out.tabsOff) !== JSON.stringify(['Resposta', 'Rastro', 'Provas', 'Histórico', 'Flows', 'Versões'])) errors.push('abas do modo padrão diferentes da 1.0.0: ' + JSON.stringify(out.tabsOff));
   for (let i = 0; i < out.tabsOff.length; i++) {
     await page.locator('.seg-tabs button').nth(i).click();
     await page.waitForTimeout(500);
@@ -62,7 +62,7 @@ try {
   await page.goto(`${base}&field=state&advanced=1&tab=advanced`);
   await page.waitForSelector('.adv');
   out.sections = await page.$$eval('.adv > details > summary', (ss) => ss.map((s) => s.querySelector('.grow')?.textContent?.trim() ?? s.textContent.trim()));
-  const want = ['Por que está bloqueado, obrigatório ou escondido', 'Quem grava', 'Quem depende', 'Simular um valor', 'Comparar com outra instância', 'Tempo do salvamento', 'Quem enxerga este registro', 'Campos bloqueados do registro'];
+  const want = ['Por que está bloqueado, obrigatório ou escondido', 'Quem grava', 'Quem depende', 'E se?', 'Simular um valor', 'Comparar com outra instância', 'Tempo do salvamento', 'Quem enxerga este registro', 'Campos bloqueados do registro'];
   if (JSON.stringify(out.sections) !== JSON.stringify(want)) errors.push('seções do Avançado: ' + JSON.stringify(out.sections));
   if (await page.locator('.adv > details[open]').count()) errors.push('alguma seção do Avançado veio aberta');
   if (await page.locator('.adv .adv-body, .adv .st-now, .adv .save-card, .adv .tool-panel').count()) errors.push('conteúdo montado antes de abrir a seção');

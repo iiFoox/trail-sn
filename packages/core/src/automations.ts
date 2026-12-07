@@ -7,7 +7,7 @@ import type { RestClient } from './client/RestClient';
 import { writtenFields } from './conflicts';
 import { recordFlows, type RecordFlows } from './flows';
 import type { AccessState, Row } from './types';
-import { failureLog, walkHierarchy } from './util';
+import { clientScriptsHere, failureLog, globalRules, walkHierarchy, withGlobalRules } from './util';
 
 export interface AutomationItem {
   sysId: string;
@@ -41,6 +41,9 @@ export interface TableAutomations {
 }
 
 const WHEN_ORDER: Record<string, number> = { display: 0, before: 1, after: 2, async: 3, async_always: 3 };
+/** Regras de negócio lidas da hierarquia, e nomes de script include conferidos: no limite, o resultado avisa. */
+const RULES_LIMIT = 500;
+const SI_LIMIT = 60;
 
 export async function tableAutomations(client: RestClient, target: { table: string; sysId?: string }, opts: { lang?: 'pt' | 'en' } = {}): Promise<TableAutomations> {
   const started = Date.now();
@@ -59,12 +62,17 @@ export async function tableAutomations(client: RestClient, target: { table: stri
   };
   // Fonte sem resposta vira lista vazia, mas fica anotada: o painel avisa que a lista pode estar incompleta.
   const fails = failureLog();
-  const { tables } = await walkHierarchy(q, target.table);
+  const { tables, gap } = await walkHierarchy(q, target.table);
+  // Hierarquia cortada: o que vem das tabelas-mãe (regras de task) pode ter ficado de fora, e o painel avisa.
+  if (gap) fails.mark('sys_db_object');
   const inT = `IN${tables.join(',')}`;
   const en = opts.lang === 'en';
-  const [brs, cs, pols, uas, dls, rules, jobs, flows] = await Promise.all([
-    q('sys_script', `collection${inT}^active=true^ORDERBYorder`, ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'action_insert', 'action_update', 'action_delete', 'action_query', 'sys_scope.name'], 500),
-    q('sys_script_client', `table${inT}^active=true`, ['sys_id', 'name', 'type', 'field', 'table', 'sys_scope.name'], 300),
+  const brFields = ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'action_insert', 'action_update', 'action_delete', 'action_query', 'sys_scope.name'];
+  const [brsOwn, brsGlobal, cs, pols, uas, dls, rules, jobs, flows] = await Promise.all([
+    q('sys_script', `collection${inT}^active=true^ORDERBYorder`, brFields, RULES_LIMIT),
+    // Regras da pseudo-tabela global (instâncias antigas) também rodam neste registro: consulta à parte e opcional.
+    globalRules(client, brFields),
+    q('sys_script_client', `table${inT}^active=true`, ['sys_id', 'name', 'type', 'field', 'table', 'sys_scope.name', 'applies_extended'], 300).then((r) => clientScriptsHere(r, target.table)),
     q('sys_ui_policy', `table${inT}^active=true^ORDERBYorder`, ['sys_id', 'short_description', 'table', 'order', 'run_scripts', 'sys_scope.name'], 300),
     q('sys_ui_action', `table${inT}^active=true^ORDERBYorder`, ['sys_id', 'name', 'table', 'action_name', 'form_button', 'list_button', 'sys_scope.name'], 300),
     q('dl_definition', `source_table${inT}^active=true`, ['sys_id', 'name', 'source_table', 'sys_scope.name'], 50),
@@ -73,6 +81,9 @@ export async function tableAutomations(client: RestClient, target: { table: stri
     target.sysId ? recordFlows(client, { table: target.table, sysId: target.sysId }, opts).catch(() => undefined) : Promise.resolve(undefined),
   ]);
 
+  // Lista de regras no limite da consulta: as que passaram dele não aparecem, e o painel avisa.
+  if (brsOwn.length >= RULES_LIMIT) fails.mark('sys_script');
+  const brs = withGlobalRules(brsOwn, brsGlobal);
   const scope = (r: Row) => (r['sys_scope.name'] ? { scope: r['sys_scope.name'] } : {});
   const ops = (b: Row) => {
     const o = [b.action_insert === 'true' && (en ? 'insert' : 'ao criar'), b.action_update === 'true' && (en ? 'update' : 'ao atualizar'), b.action_delete === 'true' && (en ? 'delete' : 'ao apagar'), b.action_query === 'true' && (en ? 'query' : 'ao consultar')].filter(Boolean);
@@ -83,7 +94,7 @@ export async function tableAutomations(client: RestClient, target: { table: stri
     .map((b): AutomationItem => ({
       sysId: b.sys_id ?? '', name: b.name ?? '?', table: b.collection ?? '',
       detail: [b.when, b.order ? `${en ? 'order' : 'ordem'} ${b.order}` : '', ops(b)].filter(Boolean).join(' · '),
-      writes: writtenFields(b.script, b.template), ...scope(b),
+      writes: writtenFields(b.script, b.template, tables), ...scope(b),
     }));
 
   // Script includes chamados pelas BRs: "new Nome(" ou "Nome.metodo(" com inicial maiúscula.
@@ -95,7 +106,9 @@ export async function tableAutomations(client: RestClient, target: { table: stri
     if (!list.includes(b.name ?? '')) list.push(b.name ?? '');
     callers.set(n, list);
   }
-  const siRows = callers.size ? await q('sys_script_include', `nameIN${[...callers.keys()].slice(0, 60).join(',')}^active=true`, ['sys_id', 'name', 'sys_scope.name'], 60) : [];
+  const siRows = callers.size ? await q('sys_script_include', `nameIN${[...callers.keys()].slice(0, SI_LIMIT).join(',')}^active=true`, ['sys_id', 'name', 'sys_scope.name'], SI_LIMIT) : [];
+  // Mais nomes do que o limite da consulta: parte dos script includes chamados ficou sem conferir.
+  if (callers.size > SI_LIMIT) fails.mark('sys_script_include');
   const scriptIncludes = siRows.map((s): AutomationItem => ({
     sysId: s.sys_id ?? '', name: s.name ?? '?', table: 'sys_script_include',
     detail: `${en ? 'called by' : 'chamado por'} ${(callers.get(s.name ?? '') ?? []).join(', ')}`, writes: [], ...scope(s),

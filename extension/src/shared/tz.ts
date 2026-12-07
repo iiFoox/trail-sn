@@ -10,6 +10,9 @@ export function setDisplayTimeZone(z: string | undefined): void {
   try { new Intl.DateTimeFormat('en-US', { timeZone: z }); zone = z; } catch { zone = undefined; }
 }
 
+/** O fuso em uso (para repassar ao relatório, que abre em outra janela). */
+export function displayTimeZone(): string | undefined { return zone; }
+
 /** Opção para toLocale*String: o fuso do usuário, quando conhecido. */
 export function tzOpt(): { timeZone?: string } {
   return zone ? { timeZone: zone } : {};

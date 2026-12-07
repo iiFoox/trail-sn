@@ -91,7 +91,7 @@ function brScriptFacts(ctx: ChangeContext, b: Row, mode: 'save' | 'trigger', con
 function nestedBy(ctx: ChangeContext): Row | undefined {
   const others = (ctx.checkpoints[String(ctx.checkpoint)] ?? []).map((r) => r.fieldname ?? '').filter((f) => f && f !== ctx.field);
   return ctx.meta.businessRules.find((b) => (b.when === 'after' || isAsync(b.when)) && /\.update\(\s*\)/.test(b.script ?? '')
-    && others.some((f) => (writesOf(b.script, f)?.writes.length ?? 0) > 0));
+    && others.some((f) => (writesOf(b.script, f, ctx.meta.tables)?.writes.length ?? 0) > 0));
 }
 
 /** BRs before que podem ter gravado o campo numa gravação feita por automação (update() de outra regra, script action, job). */
@@ -114,7 +114,7 @@ function nestedBefores(ctx: ChangeContext, base: () => Fact[]): { e: Evidence; r
     const cond = conditionFacts(ctx, brCondition(b), 'sys_script', imp?.value);
     const facts = [...base(), ...cond, ...brScriptFacts(ctx, b, 'save', cond, imp?.value), ...reactsFacts(ctx, [b.script, b.condition, b.filter_condition], 'sys_script')];
     // A importação mandou outro valor e esta regra, rodando na gravação, transforma no valor que ficou.
-    if (imp && !sameVal(imp.value, ctx.audit.newvalue ?? '') && facts.some((f) => f.kind === 'sets_same_value') && !facts.some((f) => f.kind === 'condition_false'))
+    if (imp && !sameVal(imp.value, ctx.audit.newvalue ?? '', 'sent') && facts.some((f) => f.kind === 'sets_same_value') && !facts.some((f) => f.kind === 'condition_false'))
       facts.push(fact('trace_identifies_mechanism', 'sys_import_set_row', `a importação (${imp.map}) mandou "${imp.value}" e a regra grava "${ctx.audit.newvalue ?? ''}" ao salvar`));
     const gaps = [imp ? `rodou dentro da gravação feita pela importação (${imp.map})` : by ? `rodou dentro da gravação feita por "${by.name}" (update() numa regra after)` : 'rodou dentro de uma gravação feita por automação'];
     return { e: evidence('br_before', { name: b.name ?? '?', sysId: b.sys_id, table: 'sys_script' }, facts, gaps), row: b };
@@ -188,9 +188,9 @@ function surelyWrites(ctx: ChangeContext, b: Row, cond: Fact[]): boolean {
   const env = envFor(ctx, { mode: 'save' });
   if (b.condition?.trim()) { const c = evalExpr(b.condition, env); if (c === undefined || c === false || c === '' || c === 0) return false; }
   const tpl = parseFieldValues(b.template);
-  if (ctx.field in tpl) return sameVal(tpl[ctx.field], nv);
-  const v = scriptVerdict(b.script, ctx.field, env);
-  return !!v && v.writes && !v.dynamic && v.reachable === true && v.guardsTrue && v.values.length > 0 && v.values.every((x) => sameVal(x, nv));
+  if (ctx.field in tpl) return sameVal(tpl[ctx.field], nv, 'stored');
+  const v = scriptVerdict(b.script, ctx.field, env, ctx.meta.tables);
+  return !!v && v.writes && !v.dynamic && v.reachable === true && v.guardsTrue && v.values.length > 0 && v.values.every((x) => sameVal(x, nv, 'stored'));
 }
 
 function brCondition(b: Row): string | undefined {
@@ -247,7 +247,7 @@ export function formSubmitOf(ctx: ChangeContext): Row | undefined {
     const sent = formSent(t.url, ctx.table, ctx.field, nv);
     if (sent === null) continue;
     // Só o começo foi guardado e ele também é o começo do valor antigo: não dá para dizer se este envio gravou a mudança.
-    const partial = !sameVal(sent.value, nv) && sentMatches(sent, nv);
+    const partial = !sameVal(sent.value, nv, 'sent') && sentMatches(sent, nv);
     if (partial && ov.replace(/\r\n/g, '\n').startsWith(sent.value.replace(/\r\n/g, '\n'))) continue;
     return t;
   }
@@ -326,7 +326,7 @@ function userTransaction(ctx: ChangeContext): Evidence[] {
       if (b.condition?.trim()) { const c = evalExpr(b.condition, env); if (c !== true) { if (c === undefined) running = undefined; continue; } }
       const tpl = parseFieldValues(b.template);
       if (ctx.field in tpl) { running = tpl[ctx.field]; continue; }
-      const v = scriptVerdict(b.script, ctx.field, env);
+      const v = scriptVerdict(b.script, ctx.field, env, ctx.meta.tables);
       if (!v || !v.writes || v.reachable === false) continue;
       // Grava com certeza um valor conhecido: o próximo vê esse valor; se não dá para saber, o próximo vê "desconhecido".
       running = v.guardsTrue && !v.dynamic && v.values.length === 1 && v.values[0] !== undefined ? v.values[0] : undefined;

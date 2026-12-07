@@ -1,5 +1,5 @@
 import type { QueryRequest, RestClient } from './client/RestClient';
-import { documentation, fieldLabels, refTexts } from './display';
+import { documentation, fieldLabels, languageRank, refTexts } from './display';
 import { fieldPair, parseSubmit } from './txLog';
 import { historyToAudit } from './history';
 import { RecordNotFoundError, RecordUnavailableError, recordUnanswered, type AccessState, type Row, type Target } from './types';
@@ -54,6 +54,10 @@ export interface Timeline {
 const JOURNAL = new Set(['work_notes', 'comments', 'comments_and_work_notes']);
 const MAX_AUDIT = 600;
 const MAX_TX_SAVES = 30;
+/** Prefixo da transação de uma regra de negócio assíncrona no log de transações. */
+const ASYNC_JOB = 'JOB: ASYNC: ';
+/** Nomes de regras assíncronas lidos para conferir os jobs da janela (só o nome; uma hierarquia tem poucas dezenas). */
+const ASYNC_RULES_LIMIT = 200;
 
 export async function recordTimeline(client: RestClient, target: Omit<Target, 'field'>, opts: { sourceTimeoutMs?: number; retentionDays?: number; language?: string } = {}): Promise<Timeline> {
   const started = Date.now();
@@ -81,13 +85,18 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
   const rec = recRes.rows[0];
   if (!rec) {
     if (recordUnanswered(recRes.access)) throw new RecordUnavailableError({ ...target, field: '' }, recRes.access === 'timeout' ? 'timeout' : 'error', recRes.status);
+    if (recRes.status === 401) throw new RecordUnavailableError({ ...target, field: '' }, 'error', 401);
     throw new RecordNotFoundError({ ...target, field: '' });
   }
   const sysId = rec.sys_id ?? '';
 
   // ---------- auditoria completa (mais recentes primeiro) ----------
-  const auditRes = await timedQuery(client, { table: 'sys_audit', query: `tablename=${target.table}^documentkey=${sysId}^ORDERBYDESCsys_created_on`,
-    fields: ['fieldname', 'oldvalue', 'newvalue', 'user', 'sys_created_on', 'record_checkpoint'], limit: MAX_AUDIT }, timeout);
+  const auditReq = { table: 'sys_audit', query: `tablename=${target.table}^documentkey=${sysId}^ORDERBYDESCsys_created_on`,
+    fields: ['fieldname', 'oldvalue', 'newvalue', 'user', 'sys_created_on', 'record_checkpoint'], limit: MAX_AUDIT };
+  const auditRes = await timedQuery(client, auditReq, timeout);
+  // Auditoria que não respondeu (prazo, 500) entra em `missing`: sem isso a linha do tempo saía vazia e sem aviso,
+  // e lia-se "nunca mudou".
+  fails.note(auditReq, auditRes.access);
   let audit = auditRes.rows;
   // Quem não lê sys_audit vê o histórico no formulário: a linha do tempo sai dele (mais recentes primeiro, como a auditoria).
   let fromHistory: { auditFrom: 'history'; historyFields: string[] } | undefined;
@@ -153,7 +162,9 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
     if (!(el in refTable) && d.internal_type === 'reference' && d.reference) refTable[el] = d.reference;
   }
   const choiceLabel: Record<string, Record<string, string>> = {};
-  for (const c of [...choices].sort((a, b) => rank(a.name) - rank(b.name) || (a.language === 'en' ? -1 : 0) - (b.language === 'en' ? -1 : 0))) {
+  // Idioma do usuário antes do inglês (antes o inglês ganhava sempre, mesmo com `language` informado).
+  const lang = languageRank(opts.language);
+  for (const c of [...choices].sort((a, b) => rank(a.name) - rank(b.name) || lang(a.language) - lang(b.language))) {
     const m = (choiceLabel[c.element ?? ''] ??= {});
     if (c.value && c.label && !(c.value in m)) m[c.value] = c.label;
   }
@@ -173,11 +184,26 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
   // ---------- transações das gravações mais recentes (janelas fundidas) ----------
   const recent = cps.slice(0, MAX_TX_SAVES).map((cp) => byCp.get(cp)![0]!.sys_created_on ?? '').filter(Boolean);
   const windows = merge(recent.map((at) => ({ from: shift(at, -3), to: shift(at, 3) })));
-  const tx = (await Promise.all(windows.slice(0, 10).map((w) =>
+  // `merge` devolve as janelas da mais antiga para a mais nova: ficam as 10 mais recentes (as que aparecem no topo).
+  const tx = (await Promise.all(windows.slice(-10).map((w) =>
     q('syslog_transaction', `sys_created_on>=${w.from}^sys_created_on<=${w.to}^ORDERBYsys_created_on`, ['sys_created_on', 'type', 'url', 'sys_created_by'], 200)))).flat();
   const retentionMs = (opts.retentionDays ?? 56) * 864e5;
   const uiIds = [...new Set(tx.filter((t) => (t.url ?? '').includes(sysId)).map((t) => uiActionRef(t.url) ?? '').filter(Boolean))];
   const uiRows = uiActionQuery(uiIds, [target.table]) ? await q('sys_ui_action', uiActionQuery(uiIds, [target.table]), ['sys_id', 'name', 'action_name'], 30) : [];
+  // Transação "JOB: ASYNC: <nome>" na janela só explica a gravação se <nome> for uma regra assíncrona ativa desta
+  // tabela (ou das tabelas-mãe, ou da pseudo-tabela global). A transação é criada por `system`, e não por quem
+  // disparou (medido em 06/12/2026), então nada mais a liga ao registro: numa instância movimentada, a edição de uma
+  // pessoa pela lista saía como "via job X" só por coincidir nos segundos. Uma consulta, e só quando há job assim na
+  // janela. Sem a lista (negada, prazo, 5xx), a gravação não é atribuída à regra assíncrona.
+  let asyncRules: Set<string> | undefined;
+  if (tx.some((t) => (t.url ?? '').startsWith(ASYNC_JOB))) {
+    const req: QueryRequest = { table: 'sys_script', query: `collectionIN${[...tables, 'global'].join(',')}^whenINasync,async_always^active=true`, fields: ['name'], limit: ASYNC_RULES_LIMIT };
+    const r = await timedQuery(client, req, timeout);
+    fails.note(req, r.access);
+    if (r.access === 'ok' || r.access === 'empty') asyncRules = new Set(r.rows.map((b) => (b.name ?? '').trim()).filter(Boolean));
+    // Lista no limite: uma regra pode ter ficado de fora, e a linha do tempo avisa.
+    if (r.rows.length >= ASYNC_RULES_LIMIT) fails.mark('sys_script');
+  }
 
   // ---------- classificação de cada gravação ----------
   // Cada transação explica uma gravação só: a mais antiga do segundo fica com o formulário/API, as seguintes são encadeadas.
@@ -202,8 +228,10 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
     if (form) used.add(form);
     if (api) used.add(api);
     const chained = !!prevAt && Math.abs(toMs(prevAt) - toMs(at)) <= 2000 && !form && !api;
-    const async = jobs.find((t) => (t.url ?? '').startsWith('JOB: ASYNC: '));
-    const job = jobs.find((t) => !(t.url ?? '').startsWith('JOB: ASYNC: '));
+    // Job no mesmo instante não basta: a regra assíncrona tem de ser desta tabela, e o job comum tem de ter rodado como
+    // quem aparece na gravação (a transação "JOB: <nome>" é criada por `system` ou pelo usuário do "executar como").
+    const async = jobs.find((t) => (t.url ?? '').startsWith(ASYNC_JOB) && !!asyncRules?.has((t.url ?? '').slice(ASYNC_JOB.length).trim()));
+    const job = jobs.find((t) => !(t.url ?? '').startsWith(ASYNC_JOB) && (t.sys_created_by ?? '') === user);
     if (form) {
       const action = uiActionRef(form.url);
       const ua = uiRows.find((u) => uiActionMatches(u, action));
@@ -242,7 +270,11 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
   };
 
   async function hierarchy(table: string): Promise<string[]> {
-    return (await walkHierarchy(q, table, 6)).tables;
+    const h = await walkHierarchy(q, table, 6);
+    // Hierarquia cortada (sys_db_object sem resposta ou sem leitura): os rótulos e as opções herdados das tabelas-mãe
+    // podem faltar, e a linha do tempo avisa.
+    if (h.gap) fails.mark('sys_db_object');
+    return h.tables;
   }
 }
 

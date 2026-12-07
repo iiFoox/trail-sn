@@ -72,11 +72,18 @@ if (byName.impact?.mandatory !== true || byName.parent_incident?.visible !== fal
 await page.addScriptTag({ content });
 const whileAlive = await page.locator('.trail-host').count();
 if (whileAlive !== icons) errors.push('reinjeção com script antigo vivo duplicou ícones: ' + whileAlive);
-const shortcuts = await page.evaluate(() => {
+// Tecla de verdade (isTrusted): desde a 1.4.9 o atalho ignora eventos fabricados por script da página.
+const toggles = () => page.evaluate(() => window.__msgs.filter((m) => m.type === 'toggle-icons').length);
+const beforeKey = await toggles();
+await page.keyboard.press('Alt+Shift+KeyT');
+await page.waitForTimeout(200);
+const shortcuts = (await toggles()) - beforeKey;
+const fake = await page.evaluate(() => {
   const before = window.__msgs.filter((m) => m.type === 'toggle-icons').length;
   document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, code: 'KeyT', altKey: true, shiftKey: true }));
   return window.__msgs.filter((m) => m.type === 'toggle-icons').length - before;
 });
+if (fake !== 0) errors.push('atalho fabricado por script da página foi aceito: ' + fake);
 if (shortcuts !== 1) errors.push('reinjeção deixou listeners de atalho duplicados: ' + shortcuts);
 // O contexto antigo se invalida após reload da extensão; a cópia nova não duplica ícones.
 await page.evaluate(() => { window.chrome.runtime.id = undefined; });

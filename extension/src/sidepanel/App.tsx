@@ -2,7 +2,7 @@ import type { AccessReport } from '@trail/core';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { demoBatch, demoRecord, demoState, describeLink } from '../shared/demo';
 import { fmt, t } from '../shared/i18n';
-import { applyTheme, getPrefs, normalize, PREFS_KEY, resolvedTheme, savePrefs, type Prefs } from '../shared/prefs';
+import { applyTheme, comboFromEvent, getPrefs, normalize, PREFS_KEY, resolvedTheme, savePrefs, type Prefs } from '../shared/prefs';
 import { EmptyIllustration, Glyph, TrailMark } from '../shared/icons';
 import { Loading } from './Loading';
 import { Settings } from './Settings';
@@ -126,7 +126,14 @@ export function App() {
     let myWindow: number | undefined;
     const follow = (id: number, st: TabState | undefined, url?: string) => {
       tracked.current = id; setTabId(id); setTrackedTab(id); setState(st);
-      try { if (url) setFallbackOrigin(new URL(url).origin); } catch { /* chrome:// */ }
+      // Só instância (endereço da ServiceNow ou conectada nas opções) vira origem do painel: numa aba qualquer, o topo
+      // mostrava o site e "Investigar" ficava habilitado, terminando em "sem conexão".
+      try {
+        const o = url ? new URL(url).origin : undefined;
+        if (o && looksLikeServiceNow(url)) setFallbackOrigin(o);
+        else if (o) void isEnabled(o).then((on) => setFallbackOrigin(on ? o : undefined)).catch(() => undefined);
+        else setFallbackOrigin(undefined);
+      } catch { /* chrome:// */ }
     };
     void (async () => {
       if (!isWindow) myWindow = (await chrome.windows.getCurrent().catch(() => undefined))?.id;
@@ -154,7 +161,10 @@ export function App() {
       // Esc fecha o painel flutuante, a não ser que algo dentro dele (diferença em tela cheia, lista aberta) já tenha usado a tecla.
       const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setTimeout(() => { if (!e.defaultPrevented) toPage('trail-float-close'); }); };
       addEventListener('keydown', esc);
-      return () => { chrome.storage.onChanged.removeListener(onChange); removeEventListener('keydown', esc); };
+      // O atalho do painel apertado com o foco aqui dentro não chegava à página (só ela escutava): avisa a página.
+      const key = (e: KeyboardEvent) => { const k = getPrefs().panelKey; if (k && !e.repeat && comboFromEvent(e) === k) { e.preventDefault(); toPage('trail-float-key'); } };
+      addEventListener('keydown', key);
+      return () => { chrome.storage.onChanged.removeListener(onChange); removeEventListener('keydown', esc); removeEventListener('keydown', key); };
     }
     const consider = async (tab: chrome.tabs.Tab | undefined) => {
       if (!tab?.id) return;
@@ -256,9 +266,14 @@ export function App() {
           </div>
         )}
         {state?.access && !state.result && <AccessNotice report={state.access} />}
-        {state?.status === 'running' && <Loading steps={s.p.loadSteps as string[]} />}
-        {state?.status === 'error' && <div class="notice bad"><div class="title">{s.errorTitle}</div><ErrorMsg msg={state.error ?? ''} /></div>}
-        {state?.batch && !state.result && origin && state.status !== 'running' && <Batch b={state.batch} origin={origin} advanced={advanced} onOpen={(id, f) => { if (isDemo) { investigateField(f ?? state.batch!.field); return; } void send({ type: 'investigate', origin, mode: here, tabId, target: { table: state.batch!.table, sysId: id, field: f ?? state.batch!.field } }); }} />}
+        {state?.status === 'running' && <Loading steps={s.p.loadSteps as string[]} startedAt={state.startedAt} {...(isDemo ? {} : { onCancel: () => void send({ type: 'cancel-run', tabId }) })} />}
+        {state?.status === 'error' && <div class="notice bad"><div class="title">{s.errorTitle}</div><ErrorMsg msg={state.error ?? ''} />
+          {/* O texto do erro manda "tentar de novo": o pedido que falhou fica em `pending` e é refeito aqui. */}
+          {!isDemo && origin && state.pending && <div class="row" style="margin-top:8px"><button class="btn sm" onClick={() => void send({ type: 'investigate', origin, mode: here, tabId, target: state.pending!.target, ...(state.pending!.label ? { label: state.pending!.label } : {}), ...(state.pending!.display ? { display: state.pending!.display } : {}) })}>{Glyph.refresh} {s.p.ux.retry}</button></div>}
+        </div>}
+        {/* Resultado (ou erro) aberto de dentro de uma lista: um clique volta para ela, sem analisar de novo. */}
+        {!isDemo && state?.batch && state.batch.status === 'done' && (state.result || state.status === 'error') && state.status !== 'running' && <button class="link" style="margin:0 0 8px" onClick={() => void send({ type: 'back-to-batch', tabId })}>← {s.backToBatch}</button>}
+        {state?.batch && !state.result && origin && state.status !== 'running' && state.status !== 'error' && <Batch b={state.batch} origin={origin} advanced={advanced} {...(isDemo ? {} : { onCancel: () => void send({ type: 'cancel-run', tabId }) })} onOpen={(id, f) => { if (isDemo) { investigateField(f ?? state.batch!.field); return; } void send({ type: 'investigate', origin, mode: here, tabId, target: { table: state.batch!.table, sysId: id, field: f ?? state.batch!.field } }); }} />}
         {state?.result && origin && state.status !== 'running' && <Result r={state.result} origin={origin} access={state.access} advanced={advanced} {...(state.ctx?.userName ? { me: state.ctx.userName } : {})} toast={(m) => showToast(m)} onField={investigateField} />}
         {!needsConnect && !state?.result && !state?.batch && state?.status !== 'running' && (
           <div class="empty">
@@ -332,14 +347,28 @@ function ManualDrawer({ origin, table, sysId, display, field, tabId, open, onDem
   // Aberto/fechado sob controle: a pessoa fecha pelo X (ou pelo título) e reabre pelo título.
   const [isOpen, setOpen] = useState(open);
   useEffect(() => setOpen(open), [open]);
+  const [bad, setBad] = useState(false);
   const go = async () => {
-    setOpen(false);
-    if (isDemo) { onDemo(fld, whole); return; }
+    if (isDemo) { setOpen(false); onDemo(fld, whole); return; }
     if (!origin || tabId === undefined) return;
-    if (whole) { await send({ type: 'record', origin, mode: here, tabId, table: tbl, record: rec }); return; }
-    const target = /^[0-9a-f]{32}$/.test(rec) ? { table: tbl, sysId: rec, field: fld } : { table: tbl, number: rec, field: fld };
-    await send({ type: 'investigate', origin, mode: here, tabId, target });
+    // Nome técnico: "Incident" e "Short description" viram incident e short_description. O que ainda assim não for um
+    // nome válido fica na gaveta, com a explicação; antes o pedido era recusado e a gaveta fechava sem dizer nada.
+    const name = (v: string) => v.trim().toLowerCase().replace(/\s+/g, '_');
+    const t2 = name(tbl), f2 = name(fld);
+    // sys_id colado em maiúsculas também vale.
+    const r0 = rec.trim().replace(/\s+/g, ''), r2 = /^[0-9a-fA-F]{32}$/.test(r0) ? r0.toLowerCase() : r0;
+    const okName = (v: string) => /^[a-z0-9_]{1,80}$/.test(v);
+    const okField = f2.split('.').every(okName) && f2.split('.').length <= 5;
+    if (!okName(t2) || (!whole && !okField) || !(/^[0-9a-f]{32}$/.test(r2) || /^[A-Za-z0-9_.-]{1,40}$/.test(r2))) { setBad(true); return; }
+    setBad(false); setTbl(t2); setFld(f2); setRec(r2);
+    setOpen(false);
+    const res = whole
+      ? await send<{ error?: string } | undefined>({ type: 'record', origin, mode: here, tabId, table: t2, record: r2 })
+      : await send<{ error?: string } | undefined>({ type: 'investigate', origin, mode: here, tabId, target: /^[0-9a-f]{32}$/.test(r2) ? { table: t2, sysId: r2, field: f2 } : { table: t2, number: r2, field: f2 } });
+    if (res && typeof res === 'object' && res.error) { setBad(true); setOpen(true); }
   };
+  const canGo = isDemo || (!!origin && !!tbl && !!rec && (whole || !!fld));
+  const onEnter = (e: KeyboardEvent) => { if (e.key === 'Enter' && canGo) { e.preventDefault(); void go(); } };
   return (
     <details class="drawer" open={isOpen} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary>{Glyph.search} {s.manualTitle}
@@ -351,13 +380,14 @@ function ManualDrawer({ origin, table, sysId, display, field, tabId, open, onDem
           <button aria-pressed={whole} onClick={() => setWhole(true)}>{s.p.manualRecord}</button>
         </div>
         <div class={whole ? '' : 'grid2'}>
-          <div class="field"><label>{s.table}</label><input value={tbl} onInput={(e) => setTbl((e.target as HTMLInputElement).value.trim())} /></div>
-          {!whole && <div class="field"><label>{s.field}</label><input value={fld} onInput={(e) => setFld((e.target as HTMLInputElement).value.trim())} /></div>}
+          <div class="field"><label>{s.table}</label><input aria-label={s.table} value={tbl} onKeyDown={onEnter} onInput={(e) => setTbl((e.target as HTMLInputElement).value)} /></div>
+          {!whole && <div class="field"><label>{s.field}</label><input aria-label={s.field} value={fld} onKeyDown={onEnter} onInput={(e) => setFld((e.target as HTMLInputElement).value)} /></div>}
         </div>
         {whole && <div class="muted small">{s.p.manualRecordHint}</div>}
-        <div class="field"><label>{s.record}</label><input value={rec} placeholder="INC0010001" onInput={(e) => setRec((e.target as HTMLInputElement).value.trim())} /></div>
+        <div class="field"><label>{s.record}</label><input aria-label={s.record} value={rec} placeholder="INC0010001" onKeyDown={onEnter} onInput={(e) => setRec((e.target as HTMLInputElement).value)} /></div>
+        {bad && <div class="notice bad small" role="alert">{s.manualBad}</div>}
         <div class="row">
-          <button class="btn primary" onClick={go} disabled={!isDemo && (!origin || !tbl || !rec || (!whole && !fld))}>{Glyph.search} {s.investigate}</button>
+          <button class="btn primary" onClick={go} disabled={!canGo}>{Glyph.search} {s.investigate}</button>
           {!origin && <span class="muted small">{s.notServiceNow}</span>}
         </div>
       </div>

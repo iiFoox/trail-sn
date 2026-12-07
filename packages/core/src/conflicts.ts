@@ -1,6 +1,6 @@
 import type { AccessState, Row } from './types';
-import { evalExpr, scriptVerdict, writesOf, type Env } from './scriptEval';
-import { assignedLiterals, evalCondition, failureLog, parseFieldValues, walkHierarchy } from './util';
+import { evalExpr, foreignRecordVars, mask, receiverAt, scriptVerdict, writesOf, type Env } from './scriptEval';
+import { assignedLiterals, clientScriptsHere, escapeRegExp, evalCondition, failureLog, globalRules, parseFieldValues, walkHierarchy, withGlobalRules } from './util';
 
 /**
  * Alerta de regras conflitantes: duas regras ativas que gravam o MESMO campo com valores DIFERENTES
@@ -123,8 +123,11 @@ export function findConflicts(field: string, brs: Row[], clientScripts: Row[], r
     });
   }
   for (const c of clientScripts) {
-    const m = [...(c.script ?? '').matchAll(new RegExp(String.raw`setValue\(\s*['"]${field}['"]\s*,\s*(?:(['"])((?:(?!\1).)*)\1|(-?\d+(?:\.\d+)?))\s*[,)]`, 'g'))];
-    const total = ((c.script ?? '').match(new RegExp(String.raw`setValue\(\s*['"]${field}['"]`, 'g')) ?? []).length;
+    // O nome do campo pode vir do template de uma regra (texto livre da instância): um "(" quebrava a expressão e
+    // derrubava a varredura da tabela inteira.
+    const fre = escapeRegExp(field);
+    const m = [...(c.script ?? '').matchAll(new RegExp(String.raw`setValue\(\s*['"]${fre}['"]\s*,\s*(?:(['"])((?:(?!\1).)*)\1|(-?\d+(?:\.\d+)?))\s*[,)]`, 'g'))];
+    const total = ((c.script ?? '').match(new RegExp(String.raw`setValue\(\s*['"]${fre}['"]`, 'g')) ?? []).length;
     if (!m.length || m.length !== total) continue;
     const scan = writesOf(c.script, field);
     const guards = commonGuards(scan);
@@ -171,11 +174,20 @@ export function findConflicts(field: string, brs: Row[], clientScripts: Row[], r
   return out.sort((x, y) => w[x.overlap] - w[y.overlap]).slice(0, max);
 }
 
-/** Campos que um script grava com nome fixo (`current.x =`, `setValue('x'`, template `x=v`). */
-export function writtenFields(script: string | undefined, template?: string): string[] {
+/**
+ * Campos que um script grava com nome fixo (`current.x =`, `setValue('x'`, template `x=v`).
+ * `tables` (a tabela do registro e as tabelas-mãe), quando quem chama sabe: `gr.setValue('x', ...)` num GlideRecord de
+ * outra tabela não entra (ver `foreignRecordVars`).
+ */
+export function writtenFields(script: string | undefined, template?: string, tables?: string[]): string[] {
   const out = new Set<string>();
   for (const m of (script ?? '').matchAll(/\bcurrent\.([a-z][a-z0-9_]*)\s*=(?!=)/g)) out.add(m[1]!);
-  for (const m of (script ?? '').matchAll(/\.setValue\(\s*['"]([a-z][a-z0-9_]*)['"]\s*,/g)) out.add(m[1]!);
+  const masked = tables?.length && script ? mask(script) : '';
+  const foreign = masked ? foreignRecordVars(script!, tables, masked) : undefined;
+  for (const m of (script ?? '').matchAll(/\.setValue\(\s*['"]([a-z][a-z0-9_]*)['"]\s*,/g)) {
+    if (foreign?.size && foreign.has(receiverAt(masked, m.index) ?? '')) continue;
+    out.add(m[1]!);
+  }
   for (const f of Object.keys(parseFieldValues(template))) out.add(f);
   return [...out];
 }
@@ -203,11 +215,21 @@ export async function scanTableConflicts(client: { query: (r: { table: string; q
     fails.note(req, r.access ?? 'ok');
     return r.rows;
   };
-  const { tables } = await walkHierarchy(q, table);
-  const [brs, cs] = await Promise.all([
-    q('sys_script', `collectionIN${tables.join(',')}^active=true`, ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update'], 1000),
-    q('sys_script_client', `tableIN${tables.join(',')}^active=true^scriptLIKEsetValue`, ['sys_id', 'name', 'type', 'field', 'table', 'script'], 500),
+  const { tables, gap } = await walkHierarchy(q, table);
+  // Hierarquia cortada: as regras das tabelas-mãe (task) podem ter ficado de fora da varredura.
+  if (gap) fails.mark('sys_db_object');
+  const brFields = ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update'];
+  const [brsOwn, brsGlobal, csAll] = await Promise.all([
+    q('sys_script', `collectionIN${tables.join(',')}^active=true`, brFields, 1000),
+    // Regras da pseudo-tabela global (instâncias antigas) também gravam nesta tabela: consulta à parte e opcional.
+    globalRules(client, brFields),
+    q('sys_script_client', `tableIN${tables.join(',')}^active=true^scriptLIKEsetValue`, ['sys_id', 'name', 'type', 'field', 'table', 'script', 'applies_extended'], 500),
   ]);
+  // Lista no limite da consulta: o que passou dele não foi varrido, e o painel avisa.
+  if (brsOwn.length >= 1000) fails.mark('sys_script');
+  if (csAll.length >= 500) fails.mark('sys_script_client');
+  const brs = withGlobalRules(brsOwn, brsGlobal);
+  const cs = clientScriptsHere(csAll, table);
   const byField = new Map<string, { brs: Row[]; cs: Row[] }>();
   const slot = (f: string) => { let s = byField.get(f); if (!s) byField.set(f, (s = { brs: [], cs: [] })); return s; };
   for (const b of brs) for (const f of writtenFields(b.script, b.template)) slot(f).brs.push(b);

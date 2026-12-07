@@ -20,13 +20,12 @@
  * (`rule_metrics_table:<nome>`) — não atribuímos tempo a cada regra sem saber o formato. `additional_info` vem cru.
  */
 import type { RestClient } from './client/RestClient';
-import { tableHierarchy } from './fieldMap';
 import { historyToAudit } from './history';
 import { evalExpr, type Env } from './scriptEval';
 import { shared, type SharedClient } from './sharedClient';
 import type { AccessState, Row } from './types';
 import type { QueryRequest, QueryResult } from './client/RestClient';
-import { evalCondition, inList, isFormSubmitFor, isRecordWrite, isWorkspaceAction, mergeWindows, shift, toMs, validDate, withTimeout } from './util';
+import { evalCondition, inList, isFormSubmitFor, isRecordWrite, isWorkspaceAction, mergeWindows, shift, toMs, validDate, walkHierarchy, withTimeout } from './util';
 
 // ---------------------------------------------------------------- campos de tempo
 
@@ -64,6 +63,9 @@ export const RULE_METRIC_TABLES = ['sys_business_rule_metrics'];
 
 const ALL_CANDIDATES = [...new Set(Object.values(TIMING_FIELDS).flat())];
 const TX_BASE = ['sys_id', 'sys_created_on', 'sys_created_by', 'url', 'type'];
+/** Linhas de auditoria lidas por registro (as mais recentes) e regras de negócio lidas da hierarquia. */
+const AUDIT_LIMIT = 1000;
+const RULES_LIMIT = 500;
 
 // ---------------------------------------------------------------- tipos
 
@@ -307,14 +309,22 @@ export async function saveTiming(
   const { table, sysId } = input;
 
   // ---------- 1: registro, hierarquia, auditoria e campos de tempo ----------
-  const [recRows, tables, auditRes, fset] = await Promise.all([
+  const [recRows, hier, auditRes, fset] = await Promise.all([
     q(table, `sys_id=${sysId}`, ['sys_id', 'sys_created_on', 'sys_updated_on', 'sys_updated_by'], 1),
-    tableHierarchy(q, table),
-    sc.query({ table: 'sys_audit', query: `tablename=${table}^documentkey=${sysId}^ORDERBYsys_created_on`, fields: ['fieldname', 'oldvalue', 'newvalue', 'user', 'sys_created_on', 'record_checkpoint'], limit: 1000 }),
+    walkHierarchy(q, table),
+    // As mais recentes primeiro (como na investigação): num registro com mais linhas de auditoria que o limite, as que
+    // ficam de fora são as mais antigas. Antes vinham as mais antigas e a gravação recente não era achada.
+    sc.query({ table: 'sys_audit', query: `tablename=${table}^documentkey=${sysId}^ORDERBYDESCsys_created_on^ORDERBYDESCrecord_checkpoint`, fields: ['fieldname', 'oldvalue', 'newvalue', 'user', 'sys_created_on', 'record_checkpoint'], limit: AUDIT_LIMIT }),
     timingFields(sc),
   ]);
+  const tables = hier.tables;
+  // Hierarquia cortada: as regras das tabelas-mãe (task) podem ter ficado de fora do "o que rodou"; vira fonte lenta.
+  if (hier.gap) sc.mark('sys_db_object', 'timeout');
   const rec = recRows[0];
-  let audit = auditRes.rows;
+  // De volta à ordem de sempre (da mais antiga para a mais nova), qualquer que seja a ordem em que a instância devolveu.
+  let audit = [...auditRes.rows].sort((a, b) => (toMs(a.sys_created_on ?? '') || 0) - (toMs(b.sys_created_on ?? '') || 0) || Number(a.record_checkpoint ?? 0) - Number(b.record_checkpoint ?? 0));
+  /** Auditoria no limite: uma gravação antiga pode não estar entre as linhas lidas. */
+  const auditCut = auditRes.rows.length >= AUDIT_LIMIT;
   if (auditRes.access === 'denied' && sc.inner.history) {
     const h = await sc.inner.history(table, sysId).catch(() => null);
     if (h) audit = await historyToAudit(h, tables, q, rec?.sys_created_on);
@@ -327,10 +337,12 @@ export async function saveTiming(
   let user = '';
   if (checkpoint !== undefined) {
     const row = audit.find((a) => Number(a.record_checkpoint) === checkpoint);
-    if (row) { at = row.sys_created_on ?? ''; user = row.user ?? ''; } else notes.push('save_not_found');
+    if (row) { at = row.sys_created_on ?? ''; user = row.user ?? ''; } else { notes.push('save_not_found'); if (auditCut) sc.mark('sys_audit', 'timeout'); }
   } else if (at) {
     const near = audit.filter((a) => Math.abs(toMs(a.sys_created_on ?? '') - toMs(at)) <= 2000).sort((a, b) => Math.abs(toMs(a.sys_created_on ?? '') - toMs(at)) - Math.abs(toMs(b.sys_created_on ?? '') - toMs(at)))[0];
     if (near) { checkpoint = Number(near.record_checkpoint); user = near.user ?? ''; }
+    // Gravação pedida não está entre as linhas lidas e a auditoria veio cortada: a fonte fica como incompleta.
+    else if (auditCut) sc.mark('sys_audit', 'timeout');
   } else {
     const last = audit[audit.length - 1];
     if (last && (!rec?.sys_updated_on || Math.abs(toMs(last.sys_created_on ?? '') - toMs(rec.sys_updated_on)) <= 2000)) {
@@ -344,7 +356,8 @@ export async function saveTiming(
   const finish = (t: SaveTiming): SaveTiming => {
     const main = ['syslog_transaction', 'sys_audit', 'sys_script', 'sysevent', 'sys_flow_context', 'syslog', table];
     const denied = sc.denied(main).filter((s) => !(s === 'sys_audit' && audit.length));
-    return { ...t, access: { ...sc.access }, denied, slow: sc.slow(main), notes: [...new Set(notes)], timing: { totalMs: Date.now() - started, calls: sc.calls - calls0 } };
+    // A hierarquia entra só nas lentas: sem ela (sys_db_object sem resposta), as regras das tabelas-mãe podem faltar.
+    return { ...t, access: { ...sc.access }, denied, slow: sc.slow([...main, 'sys_db_object']), notes: [...new Set(notes)], timing: { totalMs: Date.now() - started, calls: sc.calls - calls0 } };
   };
   if (!at) { notes.push('save_not_found'); return finish(base()); }
 
@@ -446,7 +459,9 @@ export async function saveTiming(
 
   // ---------- regras cujas condições valem para esta gravação ----------
   function rulesP(): Promise<Row[]> {
-    return q('sys_script', `collectionIN${tables.join(',')}^active=true`, ['sys_id', 'name', 'when', 'order', 'collection', 'filter_condition', 'condition', 'action_insert', 'action_update'], 500);
+    // No limite da consulta, as regras que passaram dele não entram no "o que rodou": a fonte fica como incompleta.
+    return q('sys_script', `collectionIN${tables.join(',')}^active=true`, ['sys_id', 'name', 'when', 'order', 'collection', 'filter_condition', 'condition', 'action_insert', 'action_update'], RULES_LIMIT)
+      .then((rows) => { if (rows.length >= RULES_LIMIT) sc.mark('sys_script', 'timeout'); return rows; });
   }
   async function ranFromConditions(): Promise<RanItem[]> {
     const brs = await rulesP();

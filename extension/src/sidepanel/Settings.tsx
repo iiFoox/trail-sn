@@ -13,7 +13,7 @@ function Switch({ on, label, hint, onChange }: { on: boolean; label: string; hin
   return (
     <label class="st-row">
       <span class="grow"><b>{label}</b>{hint && <small>{hint}</small>}</span>
-      <button type="button" role="switch" aria-checked={on} class={`st-sw ${on ? 'on' : ''}`} onClick={() => onChange(!on)}><i /></button>
+      <button type="button" role="switch" aria-checked={on} aria-label={label} class={`st-sw ${on ? 'on' : ''}`} onClick={() => onChange(!on)}><i /></button>
     </label>
   );
 }
@@ -53,6 +53,13 @@ export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: {
     addEventListener('keydown', k, true);
     return () => removeEventListener('keydown', k, true);
   }, [recording, p]);
+
+  // O foco entra na folha ao abrir e volta para onde estava (a engrenagem) ao fechar.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    document.querySelector<HTMLElement>('.st-sheet .st-head .icon-btn')?.focus();
+    return () => { before?.focus?.(); };
+  }, []);
 
   // Esc fecha a folha (e não o painel).
   useEffect(() => {

@@ -110,6 +110,18 @@ describe('FetchRestClient protege a instância', () => {
     expect(tableCalls(fetchImpl)).toBe(2);
   });
 
+  it('forgetInstanceCaches: mesma sessão volta a perguntar (personificação não troca o token; revisão 1.4.9)', async () => {
+    const { forgetInstanceCaches } = await import('../src/client/FetchRestClient');
+    const fetchImpl = vi.fn(async () => deny('User Not Authorized', 'User is unauthorized to access table: sys_audit')) as unknown as typeof fetch;
+    const mk = () => new FetchRestClient({ baseUrl: 'https://forget.example.com', getToken: async () => 'mesmo-token', fetchImpl });
+    await mk().query({ table: 'sys_audit', query: 'documentkey=a', fields: ['sys_id'], limit: 1 });
+    await mk().query({ table: 'sys_audit', query: 'documentkey=b', fields: ['sys_id'], limit: 1 });
+    expect(tableCalls(fetchImpl)).toBe(1);
+    forgetInstanceCaches('https://forget.example.com');
+    await mk().query({ table: 'sys_audit', query: 'documentkey=c', fields: ['sys_id'], limit: 1 });
+    expect(tableCalls(fetchImpl)).toBe(2);
+  });
+
   it('"Insufficient rights to query records" (Query ACL): não repete o mesmo formato de consulta, mas tenta outros', async () => {
     const fetchImpl = vi.fn(async (i: RequestInfo | URL) => (String(i).includes('/ui/meta/') ? json(200, { result: {} }) : new URL(String(i)).searchParams.get('sysparm_query')!.startsWith('sys_created_on>=')
       ? deny('Insufficient rights to query records', 'Field(s) present in the query do not have permission to be read')

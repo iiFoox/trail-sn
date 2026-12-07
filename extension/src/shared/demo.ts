@@ -12,7 +12,8 @@ import { FakeRestClient, findUsers, type UserSearch, compareInstances, fieldRule
  * (BR async, BR before, script include, script action, script de fundo, job, UI action...).
  * A instância é fictícia de propósito: o site não pode depender de uma PDI que expira.
  */
-export const DEMO_ORIGIN = 'https://sua-instancia.service-now.com';
+import { DEMO_ORIGIN } from './demoOrigin';
+export { DEMO_ORIGIN };
 const SYS_ID = 'ad7bbecdc3c413101cbdb8e1b40131f3';
 
 const ID = {

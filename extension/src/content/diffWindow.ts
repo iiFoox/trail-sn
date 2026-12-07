@@ -11,6 +11,8 @@ const HOST_ID = 'trail-diff-window';
 
 const CSS = `
 :host{all:initial}
+/* Página impressa sai sem a janela. */
+@media print{:host{display:none!important}}
 .win{position:fixed;z-index:2147483646;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;
   background:var(--bg);border:1px solid var(--line);box-shadow:0 28px 80px rgba(0,0,0,.45),0 0 0 .5px rgba(0,0,0,.4);
   font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:var(--fg);
@@ -54,7 +56,13 @@ iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(
 
 const MARK = TRAIL_MINI(3);
 
-let current: { host: HTMLElement; close: () => void } | null = null;
+let current: { host: HTMLElement; close: () => void; destroy: () => void } | null = null;
+
+/** O content script foi desligado (extensão recarregada, permissão retirada): a janela sai na hora, sem animação. */
+export function disposeDiffWindow(): void {
+  current?.destroy();
+  current = null;
+}
 
 export function openDiffWindow(req: DiffWindowRequest): void {
   current?.close();
@@ -112,20 +120,33 @@ export function openDiffWindow(req: DiffWindowRequest): void {
       dock.setAttribute('role', 'button');
       dock.tabIndex = 0;
       dock.innerHTML = `<i>${MARK}</i>${esc(req.title)}`;
-      const restore = () => { dock?.remove(); dock = null; win.style.display = ''; win.style.animation = 'none'; void win.offsetWidth; win.style.animation = ''; };
+      const restore = () => { dock?.remove(); dock = null; win.style.display = ''; win.style.animation = 'none'; void win.offsetWidth; win.style.animation = ''; fit(); };
       dock.addEventListener('click', restore);
       dock.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') restore(); });
       root.appendChild(dock);
     }, 320);
   };
 
-  const close = () => {
+  // A janela do navegador mudou de tamanho: a janela continua alcançável (os mesmos limites do arrasto) e não fica
+  // maior que a tela. Minimizada não tem medida: o ajuste roda quando ela volta.
+  const fit = () => {
+    if (win.style.display === 'none') return;
+    if (maxed) { place({ left: 10, top: 10, width: innerWidth - 20, height: innerHeight - 20 }); return; }
+    const width = Math.min(win.offsetWidth, Math.max(320, innerWidth - 16)), height = Math.min(win.offsetHeight, Math.max(200, innerHeight - 16));
+    place({ left: Math.min(Math.max(win.offsetLeft, 40 - width), innerWidth - 40), top: Math.min(Math.max(win.offsetTop, 0), innerHeight - 38), width, height });
+  };
+  const unlisten = () => {
     removeEventListener('keydown', onKey, true);
     removeEventListener('message', onMsg);
+    removeEventListener('resize', fit);
+  };
+  const close = () => {
+    unlisten();
     if (current?.host === host) current = null;
     win.classList.add('closing');
     setTimeout(() => host.remove(), 240);
   };
+  const destroy = () => { unlisten(); host.remove(); };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !dock) { e.stopPropagation(); close(); } };
   // O iframe da diferença avisa quando a pessoa aperta Esc lá dentro.
   const extOrigin = new URL(chrome.runtime.getURL('')).origin;
@@ -140,6 +161,7 @@ export function openDiffWindow(req: DiffWindowRequest): void {
   setTimeout(() => { if (!ready && host.isConnected) { close(); chrome.runtime.sendMessage({ type: 'open-diff-popup', key: req.key }).catch(() => undefined); } }, 4000);
   addEventListener('keydown', onKey, true);
   addEventListener('message', onMsg);
+  addEventListener('resize', fit);
 
   root.querySelectorAll<HTMLButtonElement>('.lights button').forEach((b) => b.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -183,5 +205,5 @@ export function openDiffWindow(req: DiffWindowRequest): void {
   });
 
   win.addEventListener('pointerdown', () => win.classList.add('focus'));
-  current = { host, close };
+  current = { host, close, destroy };
 }

@@ -19,7 +19,7 @@ import { previewChange, type ChangePreview, type PreviewStep, type PreviewWrite 
 import { evalExpr, fieldsRead, type Env } from './scriptEval';
 import { SharedClient, shared } from './sharedClient';
 import type { AccessState, Row } from './types';
-import { assignedLiterals, decodeFlowValues, escapeRegExp, evalCondition, humanQuery, isDynamicFlowValue, parseFieldValues, walkHierarchy } from './util';
+import { assignedLiterals, clientScriptsHere, decodeFlowValues, escapeRegExp, evalCondition, humanQuery, isDynamicFlowValue, parseFieldValues, walkHierarchy, withGlobalRules } from './util';
 import { resolveDisplay } from './display';
 
 // ---------------------------------------------------------------- tipos
@@ -239,9 +239,12 @@ export interface FieldDepsOptions {
   references?: boolean;
   timeoutMs?: number;
   language?: string;
+  /** Língua da interface, para as palavras das condições ("e", "muda"); campos e valores ficam como na instância. */
+  lang?: 'pt' | 'en';
 }
 
 export async function fieldDeps(client: RestClient, target: { table: string; field: string; sysId?: string }, opts: FieldDepsOptions = {}): Promise<FieldDeps> {
+  const lang = opts.lang ?? 'pt';
   const started = Date.now();
   const sc = shared(client, opts.timeoutMs);
   const calls0 = sc.calls;
@@ -264,18 +267,24 @@ export async function fieldDeps(client: RestClient, target: { table: string; fie
   // Só sys_id: um número (INC0010001) como task= daria "nenhuma anexada" sem ser verdade.
   const recId = target.sysId && /^\w+$/.test(target.sysId) && !/^[A-Z]{2,}[A-Z0-9]*\d{3,}$/.test(target.sysId) ? target.sysId : undefined;
 
-  // As regras vão uma vez só: delas saem os script includes que elas chamam.
-  const brsP = run(S.businessRules);
+  // Lista no limite da consulta: o que passou dele não foi visto. Vira fonte lenta, e o painel avisa que pode faltar.
+  const whole = (x: { table: string; query: string; fields: string[]; limit: number }) => run(x).then((rows) => { if (rows.length >= x.limit) sc.mark(x.table, 'timeout'); return rows; });
+  // As regras vão uma vez só: delas saem os script includes que elas chamam. As da pseudo-tabela global entram junto, por
+  // uma consulta opcional (a mesma do "Quem grava", reaproveitada): sem resposta, o resultado vale sem elas.
+  const globalP = sc.query({ ...S.globalRules, optional: true }).then((r) => r.rows, () => [] as Row[]);
+  const brsP = Promise.all([whole(S.businessRules), globalP]).then(([own, global]) => withGlobalRules(own, global));
   const [brs, cs, pols, dps, lookups, uas, sis, rules, triggers, mails, slas, refs, taskSlas] = await Promise.all([
     brsP,
-    run(S.clientScripts),
+    run(S.clientScripts).then((r) => clientScriptsHere(r, tables[0] ?? table)),
     run(S.uiPolicies),
     q('sys_data_policy2', `model_table${inT}^active=true^conditionsLIKE${field}`, ['sys_id', 'short_description', 'model_table', 'conditions', 'enforce_ui', 'inherit', 'reverse_if_false'], 200),
     q('dl_definition_rel_match', `source_table_field=${field}^dl_definition.active=true^dl_definition.source_table${inT}`, ['dl_definition', 'dl_definition.name', 'dl_definition.source_table', 'dl_definition.run_on_form_change', 'dl_definition.run_on_update'], 50),
     run(S.uiActions),
-    brsP.then((b) => { const x = S.scriptIncludes(b); return x ? run(x) : []; }),
+    // Mais script includes chamados do que a consulta leva: parte ficou sem conferir.
+    brsP.then((b) => { const x = S.scriptIncludes(b); if (x?.cut) sc.mark('sys_script_include', 'timeout'); return x ? run(x) : []; }),
     run(S.assignmentRules),
-    run(S.flowTriggers),
+    // Os gatilhos de flow são os da instância inteira (a tabela está dentro de `trigger_inputs`): 200 enche fácil.
+    whole(S.flowTriggers),
     q('sysevent_email_action', `collection${inT}^active=true^conditionLIKE${field}^ORadvanced_conditionLIKE${field}`, ['sys_id', 'name', 'collection', 'condition', 'advanced_condition', 'action_insert', 'action_update', 'generation_type', 'event_name', 'order'], 200),
     q('contract_sla', `collection${inT}^active=true^${slaLike}`, ['sys_id', 'name', 'collection', ...SLA_COLS.map(([, c]) => c)], 200),
     wantRefs ? q('sys_dictionary', `reference${inT}^active=true`, ['sys_id', 'name', 'element', 'column_label', 'reference'], 300) : Promise.resolve([] as Row[]),
@@ -329,7 +338,7 @@ export async function fieldDeps(client: RestClient, target: { table: string; fie
     }
     if (p.run_scripts === 'true') does.push(...scriptEffects(p.script_true), ...scriptEffects(p.script_false).filter((e) => e.type === 'write'));
     out.push({ phase: 'client', kind: 'ui_policy', name: p.short_description || 'UI policy', ...link('sys_ui_policy', p.sys_id), on: p.table ?? '', order: Number(p.order || 100),
-      when: short(humanQuery(p.conditions)) || 'sempre', how, does, ...(blankCond(p.conditions) ? {} : { cond: p.conditions! }), reverse: p.reverse_if_false !== 'false' });
+      when: short(humanQuery(p.conditions, lang)) || 'sempre', how, does, ...(blankCond(p.conditions) ? {} : { cond: p.conditions! }), reverse: p.reverse_if_false !== 'false' });
   }
 
   // ---------- navegador / ao gravar: data lookups com o campo de entrada ----------
@@ -352,7 +361,7 @@ export async function fieldDeps(client: RestClient, target: { table: string; fie
     const br = sr(b.script);
     if (br.reads) how.push({ code: br.changes ? 'script_changes' : 'script_reads' });
     const o = ops(b);
-    const when = [opsText(o), short(humanQuery(b.filter_condition)), short(b.condition)].filter(Boolean).join(' · ') || 'sempre';
+    const when = [opsText(o), short(humanQuery(b.filter_condition, lang)), short(b.condition)].filter(Boolean).join(' · ') || 'sempre';
     const common = { on: b.collection ?? '', order: Number(b.order ?? 100), when, ops: o, ...(blankCond(b.filter_condition) ? {} : { cond: b.filter_condition! }), ...(b.condition?.trim() ? { jsCond: b.condition } : {}) };
     if (how.length) {
       out.push({ phase, kind, name: b.name ?? '?', ...link('sys_script', b.sys_id), ...common, how, does: scriptEffects(b.script, b.template) });
@@ -369,7 +378,7 @@ export async function fieldDeps(client: RestClient, target: { table: string; fie
     if (!how.length) continue;
     const does: DepEffect[] = [...(r.group ? [{ type: 'write', field: 'assignment_group', value: r.group } as DepEffect] : []), ...(r.user ? [{ type: 'write', field: 'assigned_to', value: r.user } as DepEffect] : [])];
     out.push({ phase: 'before', kind: 'assignment_rule', name: r.name ?? '?', ...link('sysrule_assignment', r.sys_id), on: r.table ?? '', order: Number(r.order ?? 100),
-      when: `${short(humanQuery(r.condition)) || 'sempre'} · com o grupo/responsável vazio`, how, does, cond: r.condition ?? '' });
+      when: `${short(humanQuery(r.condition, lang)) || 'sempre'} · com o grupo/responsável vazio`, how, does, cond: r.condition ?? '' });
   }
   for (const p of dps) {
     const how = cu(p.conditions);
@@ -381,16 +390,16 @@ export async function fieldDeps(client: RestClient, target: { table: string; fie
       if (md !== undefined) does.push({ type: 'form', field: r.field ?? '?', aspect: 'mandatory', sets: md });
     }
     out.push({ phase: 'before', kind: 'data_policy', name: p.short_description || 'Data policy', ...link('sys_data_policy2', p.sys_id), on: p.model_table ?? '', order: 0,
-      when: `${short(humanQuery(p.conditions))}${p.enforce_ui === 'false' ? ' · só ao gravar' : ' · no formulário e ao gravar'}`, how, does, cond: p.conditions ?? '' });
+      when: `${short(humanQuery(p.conditions, lang))}${p.enforce_ui === 'false' ? ' · só ao gravar' : ' · no formulário e ao gravar'}`, how, does, cond: p.conditions ?? '' });
   }
 
   // ---------- depois de gravar: SLAs ----------
   for (const s of slas) {
     const stages = SLA_COLS.filter(([, c]) => cu(s[c]).length).map(([stage, c]) => ({ stage, cond: s[c] ?? '' }));
     if (!stages.length) continue;
-    const how: DepHow[] = stages.map((x) => ({ code: `sla_${x.stage}` as DepHowCode, detail: short(humanQuery(x.cond)) }));
+    const how: DepHow[] = stages.map((x) => ({ code: `sla_${x.stage}` as DepHowCode, detail: short(humanQuery(x.cond, lang)) }));
     out.push({ phase: 'after', kind: 'sla', name: s.name ?? '?', ...link('contract_sla', s.sys_id), on: s.collection ?? '', order: 1000,
-      when: stages.map((x) => `${x.stage}: ${short(humanQuery(x.cond), 60)}`).join(' · '), how, does: stages.map((x) => ({ type: 'sla', stage: x.stage })), stages,
+      when: stages.map((x) => `${x.stage}: ${short(humanQuery(x.cond, lang), 60)}`).join(' · '), how, does: stages.map((x) => ({ type: 'sla', stage: x.stage })), stages,
       ...(attachedSlas ? { attached: attachedSlas.some((a) => a.sla === s.sys_id) } : {}) });
   }
 
@@ -403,7 +412,7 @@ export async function fieldDeps(client: RestClient, target: { table: string; fie
     const o = { insert: n.action_insert === 'true', update: n.action_update === 'true' };
     const byEvent = n.generation_type === 'event';
     out.push({ phase: 'async', kind: 'notification', name: n.name ?? '?', ...link('sysevent_email_action', n.sys_id), on: n.collection ?? '', order: Number(n.order || 100),
-      when: [byEvent ? `evento ${n.event_name ?? '?'}` : opsText(o), short(humanQuery(n.condition))].filter(Boolean).join(' · ') || 'sempre', how, does: [{ type: 'notify' }],
+      when: [byEvent ? `evento ${n.event_name ?? '?'}` : opsText(o), short(humanQuery(n.condition, lang))].filter(Boolean).join(' · ') || 'sempre', how, does: [{ type: 'notify' }],
       ...(byEvent ? {} : { ops: o }), ...(blankCond(n.condition) ? {} : { cond: n.condition! }), ...(n.advanced_condition?.trim() ? { jsCond: n.advanced_condition } : {}) });
   }
 
@@ -431,7 +440,7 @@ export async function fieldDeps(client: RestClient, target: { table: string; fie
     const tt = t.trigger_type ?? '';
     const o = { insert: /create/.test(tt), update: /update/.test(tt) };
     out.push({ phase: 'async', kind: 'flow', name: t['flow.name'] || 'Flow', ...link('sys_hub_flow', t.flow), on, order: 0,
-      when: `${tt}${c ? ` · ${short(humanQuery(c))}` : ''}`, how, does, ops: o, ...(blankCond(c) ? {} : { cond: c }) });
+      when: `${tt}${c ? ` · ${short(humanQuery(c, lang))}` : ''}`, how, does, ops: o, ...(blankCond(c) ? {} : { cond: c }) });
   }
 
   // ---------- outro: botões que aparecem conforme o campo, ou cujo script lê o campo ----------
@@ -497,7 +506,7 @@ export interface FieldRules {
 export async function fieldRules(client: RestClient, target: { table: string; field: string; sysId?: string }, opts: FieldDepsOptions = {}): Promise<FieldRules> {
   const started = Date.now();
   const sc = new SharedClient(client, opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {});
-  const [map, deps] = await Promise.all([fieldMap(sc, target), fieldDeps(sc, target, opts)]);
+  const [map, deps] = await Promise.all([fieldMap(sc, target, opts.lang ? { lang: opts.lang } : {}), fieldDeps(sc, target, opts)]);
   const denied = sc.denied(), slow = sc.slow();
   const blind = [...denied, ...slow];
   const notSeen = [...new Set(blind.flatMap((t) => DEP_SOURCES[t]?.main ?? []))].filter((k) => k !== 'reference' || deps.references);

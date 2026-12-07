@@ -13,7 +13,7 @@
 import type { RestClient } from './client/RestClient';
 import { scriptVerdict, type Env } from './scriptEval';
 import type { AccessState, Row } from './types';
-import { conditionFields, evalCondition, timedQuery, walkHierarchy, withTimeout } from './util';
+import { clientScriptsHere, conditionFields, evalCondition, timedQuery, walkHierarchy, withTimeout } from './util';
 import { resolveDisplay } from './display';
 
 export type StateAspect = 'read_only' | 'mandatory' | 'hidden';
@@ -201,7 +201,7 @@ export async function fieldStates(
     q('sys_ui_policy_action', `field${inF}^ui_policy.active=true^ui_policy.table${inT}`, ['sys_id', 'ui_policy', 'field', 'disabled', 'mandatory', 'visible', 'table'], 1000),
     q('sys_ui_policy', `table${inT}^active=true^run_scripts=true^${likeAny(['script_true', 'script_false'])}`, ['sys_id'], 300),
     q('sys_data_policy_rule', `field${inF}^sys_data_policy.active=true^sys_data_policy.model_table${inT}`, ['sys_id', 'sys_data_policy', 'field', 'mandatory', 'disabled', 'read_only', 'table'], 500),
-    q('sys_script_client', `table${inT}^active=true^${likeAny('script')}`, ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type', 'global', 'view'], 300),
+    q('sys_script_client', `table${inT}^active=true^${likeAny('script')}`, ['sys_id', 'name', 'type', 'field', 'table', 'script', 'ui_type', 'global', 'view', 'applies_extended'], 300).then((r) => clientScriptsHere(r, table)),
   ]);
   const polIds = [...new Set([...actionsAll.map((a) => a.ui_policy ?? ''), ...scriptPols.map((p) => p.sys_id ?? '')].filter(Boolean))];
   const dpIds = [...new Set(dpRulesAll.map((r) => r.sys_data_policy ?? '').filter(Boolean))];

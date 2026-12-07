@@ -293,6 +293,8 @@ export function scriptDiff(a: string | undefined, b: string | undefined, max = 1
 
 const normCond = (c: string | undefined) => (c ?? '').trim().replace(/\^EQ$/, '').replace(/^EQ$/, '');
 const normAttrs = (s: string | undefined) => (s ?? '').split(',').map((x) => x.trim()).filter(Boolean).sort().join(',');
+/** Opções (sys_choice) lidas por lado; no limite, a comparação das opções fica como "não sei". */
+const CHOICE_LIMIT = 1000;
 const readable = (a: AccessState | undefined) => a === 'ok' || a === 'empty';
 const blindReason = (a: AccessState | undefined): 'denied' | 'slow' => (a === 'timeout' || a === 'unknown' ? 'slow' : 'denied');
 
@@ -521,8 +523,11 @@ export async function compareInstances(
   const [dictRows, docRows, choiceRows] = await Promise.all([
     both((s) => q(s, 'sys_dictionary', `name${inT}^element=${field}`, dictFields, 20)),
     both((s) => q(s, 'sys_documentation', `name${inT}^element=${field}^languageIN${languages.join(',')}`, ['name', 'element', 'label', 'language'], 50)),
-    both((s) => q(s, 'sys_choice', `name${inT}^element=${field}`, ['name', 'element', 'value', 'label', 'language', 'inactive', 'sequence', 'dependent_value'], 1000)),
+    both((s) => q(s, 'sys_choice', `name${inT}^element=${field}`, ['name', 'element', 'value', 'label', 'language', 'inactive', 'sequence', 'dependent_value'], CHOICE_LIMIT)),
   ]);
+  // Opções no limite da consulta (campo com muitas opções em vários idiomas): a lista veio cortada, e comparar diria
+  // "só existe no outro lado" sem ser verdade. O lado fica como fonte que não respondeu por inteiro (opções "não sei").
+  (['a', 'b'] as const).forEach((s, i) => { if (choiceRows[i]!.length >= CHOICE_LIMIT) S[s].sc.mark('sys_choice', 'timeout'); });
   const depth = (t: string | undefined) => { const i = tables.indexOf(t ?? ''); return i < 0 ? 99 : i; };
   const pickDict = (rows: Row[]) => [...rows].sort((x, y) => depth(x.name) - depth(y.name))[0];
   const dA = pickDict(dictRows[0]), dB = pickDict(dictRows[1]);

@@ -9,7 +9,7 @@
 import type { RestClient } from './client/RestClient';
 import { writtenFields } from './conflicts';
 import { evalExpr, scriptVerdict, type Env } from './scriptEval';
-import { conditionFields, decodeFlowValues, evalCondition, failureLog, isDynamicFlowValue, parseFieldValues, safeValue, sameVal, walkHierarchy } from './util';
+import { clientScriptsHere, conditionFields, decodeFlowValues, escapeRegExp, evalCondition, failureLog, globalRules, isDynamicFlowValue, parseFieldValues, safeValue, sameVal, walkHierarchy, withGlobalRules } from './util';
 import type { Row } from './types';
 import { resolveDisplay } from './display';
 
@@ -69,17 +69,27 @@ export async function previewChange(client: RestClient, target: { table: string;
   };
   const { table, sysId, field, value } = target;
 
-  const { tables } = await walkHierarchy(q, table);
+  const { tables, gap } = await walkHierarchy(q, table);
+  // Hierarquia cortada: as regras das tabelas-mãe (task) podem ter ficado de fora da prévia.
+  if (gap) fails.mark('sys_db_object');
   const inT = `IN${tables.join(',')}`;
-  const [recRows, brs, cs, pols, lookups, rules, triggers] = await Promise.all([
+  const brFields = ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition'];
+  const [recRows, brsOwn, brsGlobal, cs, pols, lookups, rules, triggers] = await Promise.all([
     q(table, `sys_id=${sysId}`, [], 1),
-    q('sys_script', `collection${inT}^active=true^action_update=true`, ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition'], 1000),
-    q('sys_script_client', `table${inT}^active=true^type=onChange`, ['sys_id', 'name', 'field', 'table', 'script', 'ui_type'], 500),
+    q('sys_script', `collection${inT}^active=true^action_update=true`, brFields, 1000),
+    // Regras da pseudo-tabela global (instâncias antigas) também rodam nesta gravação: consulta à parte e opcional.
+    globalRules(client, brFields, '^action_update=true'),
+    q('sys_script_client', `table${inT}^active=true^type=onChange`, ['sys_id', 'name', 'field', 'table', 'script', 'ui_type', 'applies_extended'], 500).then((r) => clientScriptsHere(r, table)),
     q('sys_ui_policy', `table${inT}^active=true`, ['sys_id', 'short_description', 'table', 'conditions', 'run_scripts', 'script_true', 'script_false', 'reverse_if_false', 'ui_type', 'order'], 300),
     q('dl_definition_rel_match', `source_table_field=${field}^dl_definition.active=true^dl_definition.source_table${inT}`, ['dl_definition', 'dl_definition.name', 'dl_definition.run_on_form_change', 'dl_definition.run_on_update'], 20),
     q('sysrule_assignment', `active=true^table${inT}`, ['sys_id', 'name', 'table', 'condition', 'group', 'user', 'order'], 100),
     q('sys_hub_trigger_instance_v2', `trigger_typeINrecord_update,record_create_or_update^flow.active=true^flow.sys_class_name=sys_hub_flow`, ['flow', 'flow.name', 'trigger_type', 'trigger_inputs'], 200),
   ]);
+  // Lista no limite da consulta: o que passou dele ficou fora da prévia. Os gatilhos de flow são os da instância
+  // inteira (o filtro por tabela está dentro de `trigger_inputs`), então 200 é pouco numa instância com muitos flows.
+  if (brsOwn.length >= 1000) fails.mark('sys_script');
+  if (triggers.length >= 200) fails.mark('sys_hub_trigger_instance_v2');
+  const brs = withGlobalRules(brsOwn, brsGlobal);
   const record: Record<string, string> = { ...(recRows[0] ?? {}), sys_id: sysId };
   const from = record[field] ?? '';
 
@@ -101,7 +111,7 @@ export async function previewChange(client: RestClient, target: { table: string;
   // (condição que não sabemos avaliar) vai para `uncertain`, separado.
   const uncertain: PreviewStep[] = [];
   const apply = (s: PreviewStep) => {
-    const writes = s.writes.filter((w) => w.value === undefined ? s.will === 'yes' : !sameVal(rec[w.field] ?? '', w.value));
+    const writes = s.writes.filter((w) => w.value === undefined ? s.will === 'yes' : !sameVal(rec[w.field] ?? '', w.value, 'stored'));
     const eff = { ...s, writes };
     if (s.kind !== 'flow' && !writes.length) return;
     if (s.will !== 'yes') { uncertain.push(eff); return; }
@@ -117,9 +127,10 @@ export async function previewChange(client: RestClient, target: { table: string;
     let unknown = false, anyReachable = false;
     const tpl = parseFieldValues(template);
     for (const [f, v] of Object.entries(tpl)) { out.push({ field: f, value: v }); anyReachable = true; }
-    for (const f of writtenFields(script)) {
+    // Com a hierarquia: gravação num GlideRecord de outra tabela não é efeito neste registro.
+    for (const f of writtenFields(script, undefined, tables)) {
       if (f in tpl) continue;
-      const v = scriptVerdict(script, f, e);
+      const v = scriptVerdict(script, f, e, tables);
       if (!v || !v.writes || v.reachable === false) continue;
       anyReachable = true;
       if (!v.guardsTrue) unknown = true;
@@ -131,7 +142,9 @@ export async function previewChange(client: RestClient, target: { table: string;
   const cond = (encoded: string | undefined): boolean | undefined => evalCondition(encoded, rec, undefined, { set: changed, old: record });
   const reactsTo = (texts: (string | undefined)[], encoded?: string) =>
     conditionFields(encoded).some((f) => changed.has(f)) || /VALCHANGES|CHANGESTO|CHANGESFROM/.test(encoded ?? '') && [...changed].some((f) => (encoded ?? '').includes(f))
-    || texts.some((t) => [...changed].some((f) => new RegExp(`current\\.${f}\\.changes|g_form\\.getValue\\(\\s*['"]${f}['"]|current\\.${f}\\b`).test(t ?? '')));
+    // `changed` recebe nomes lidos da instância (template de regra, passo de flow, data lookup): sem escapar, um "(" no
+    // nome quebrava a expressão e derrubava a simulação inteira.
+    || texts.some((t) => [...changed].some((f) => { const x = escapeRegExp(f); return new RegExp(`current\\.${x}\\.changes|g_form\\.getValue\\(\\s*['"]${x}['"]|current\\.${x}\\b`).test(t ?? ''); }));
 
   // Data lookups: busca a linha da tabela do lookup que casa com os valores novos e diz o que ela grava.
   const lookupIds = [...new Set(lookups.map((d) => d.dl_definition ?? '').filter(Boolean))];
@@ -182,7 +195,7 @@ export async function previewChange(client: RestClient, target: { table: string;
     const name = d['dl_definition.name'] || 'Data lookup';
     if (d['dl_definition.run_on_form_change'] !== 'true') continue;
     const w = await lookupWrites(d.dl_definition ?? '');
-    const effective = w.writes.filter((x) => x.value === undefined || !sameVal(rec[x.field] ?? '', x.value));
+    const effective = w.writes.filter((x) => x.value === undefined || !sameVal(rec[x.field] ?? '', x.value, 'stored'));
     if (w.sure && !effective.length) continue;
     apply({ phase: 'client', kind: 'data_lookup', name, table: 'dl_definition', ...(d.dl_definition ? { sysId: d.dl_definition } : {}), order: 0, will: w.sure ? 'yes' : 'maybe', reacts: true, writes: effective, why: `"${field}" é entrada do lookup: recalcula no formulário` });
   }
@@ -195,7 +208,7 @@ export async function previewChange(client: RestClient, target: { table: string;
       const e = env();
       const c = b.condition?.trim() ? evalExpr(b.condition, e) : true;
       const name = b.name ?? '?';
-      const touches = writtenFields(b.script, b.template).length > 0;
+      const touches = writtenFields(b.script, b.template, tables).length > 0;
       const mentions = [...changed].some((x) => (b.script ?? '').includes(x) || (b.condition ?? '').includes(x) || (b.filter_condition ?? '').includes(x));
       if (f === false || c === false || c === '' || c === 0) { if (mentions && touches) skipped.push({ kind: `br_${when}` as PreviewStep['kind'], name, why: f === false ? 'o filtro da regra não vale com este valor' : 'a condição da regra não vale com este valor' }); continue; }
       if (!touches) continue;
@@ -224,7 +237,7 @@ export async function previewChange(client: RestClient, target: { table: string;
   for (const d of lookups) {
     if (d['dl_definition.run_on_update'] !== 'true') continue;
     const w = await lookupWrites(d.dl_definition ?? '');
-    const effective = w.writes.filter((x) => x.value === undefined || !sameVal(rec[x.field] ?? '', x.value));
+    const effective = w.writes.filter((x) => x.value === undefined || !sameVal(rec[x.field] ?? '', x.value, 'stored'));
     if (w.sure && !effective.length) continue; // o formulário já recalculou: ao gravar não muda nada
     apply({ phase: 'before', kind: 'data_lookup', name: d['dl_definition.name'] || 'Data lookup', table: 'dl_definition', ...(d.dl_definition ? { sysId: d.dl_definition } : {}), order: 0, will: w.sure ? 'yes' : 'maybe', reacts: true, writes: effective, why: `"${field}" é entrada do lookup: recalcula ao gravar` });
   }

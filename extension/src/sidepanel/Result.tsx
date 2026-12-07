@@ -25,6 +25,7 @@ import { AdvancedTab } from './AdvancedTab';
 import { Fold, FoldStatic } from './Fold';
 import { Missing } from './Missing';
 import { dayNumber, tzOpt } from '../shared/tz';
+import { engineText, et, gapLabel } from '../shared/engineText';
 
 const lang = getPrefs().lang;
 const s = t(lang);
@@ -32,6 +33,8 @@ const P = s.p;
 const WINDOW = { before: 3, after: 15 };
 
 type Tab = 'answer' | 'trace' | 'proof' | 'history' | 'flows' | 'versions' | 'advanced';
+/** Abas que ficam montadas depois de visitadas (não perdem o que foi buscado ou feito nelas). */
+const KEEP: ReadonlySet<Tab> = new Set<Tab>(['flows', 'versions', 'advanced']);
 const TABS: Tab[] = ['answer', 'trace', 'proof', 'history', 'flows', 'versions'];
 /** Com o Modo avançado ligado, uma aba a mais no fim: "Avançado". */
 const tabsFor = (advanced: boolean): Tab[] => (advanced ? [...TABS, 'advanced'] : TABS);
@@ -91,7 +94,8 @@ const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 
 /** O motor escreve horários em UTC; o painel mostra tudo no fuso de quem lê. */
 export function localizeTimes(text: string, dayUtc: string): string {
-  const out = text.replace(/(\d{4}-\d{2}-\d{2} )?\b(\d{2}:\d{2}:\d{2})\b/g, (m, d: string | undefined, h: string) => {
+  // As frases do motor vêm em português: na interface em inglês, saem em inglês.
+  const out = engineText(text, lang).replace(/(\d{4}-\d{2}-\d{2} )?\b(\d{2}:\d{2}:\d{2})\b/g, (m, d: string | undefined, h: string) => {
     if (d) { const p = parts(d + h); return `${p.date} ${p.full}`; }
     return dayUtc ? parts(`${dayUtc} ${h}`).full : m;
   });
@@ -127,6 +131,22 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
     ro.observe(box);
     return () => ro.disconnect();
   }, [tab, advanced]);
+  // Abas já visitadas que continuam montadas (ver KEEP); outro registro ou outro campo começa do zero.
+  const [kept, setKept] = useState<Set<Tab>>(new Set());
+  useEffect(() => { setKept(new Set()); }, [r.target.sysId, r.target.field]);
+  useEffect(() => { if (KEEP.has(tab)) setKept((k) => (k.has(tab) ? k : new Set(k).add(tab))); }, [tab]);
+  // Barra de abas mais larga que o painel: a borda direita some em degradê para mostrar que há mais abas.
+  const [moreTabs, setMoreTabs] = useState(false);
+  useEffect(() => {
+    const box = tabsRef.current;
+    if (!box) return;
+    const check = () => setMoreTabs(box.scrollWidth - box.clientWidth - box.scrollLeft > 4);
+    check();
+    box.addEventListener('scroll', check, { passive: true });
+    const ro = new ResizeObserver(check);
+    ro.observe(box);
+    return () => { box.removeEventListener('scroll', check); ro.disconnect(); };
+  }, [tab, advanced]);
   const [histMode, setHistMode] = useState<'field' | 'record'>(forcedHist);
   const [diffOpen, setDiffOpen] = useState<false | { x: number; y: number }>(false);
   const [sel, setSel] = useState(0);
@@ -145,6 +165,9 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
     const on = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (e.altKey || e.ctrlKey || e.metaKey || diffOpen || (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      // Com uma folha ou janela por cima (Configurações, diferença de versões) as setas são dela, não das abas de trás;
+      // nos grupos de opções e na gaveta de busca, as setas também não trocam a aba.
+      if (document.querySelector('[role="dialog"]') || el?.closest?.('[role="radiogroup"], .drawer')) return;
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         const i = tabs.indexOf(tab);
         const n = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]!;
@@ -161,7 +184,9 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
 
   const denied = useMemo(() => {
     const fromAccess = access?.denied ?? [];
-    const fromRun = r.gaps.map((g) => g.split(':')[0] ?? '').filter(Boolean);
+    // Só o que a instância negou. Fonte que demorou ("x: timeout") ou lacuna de outra natureza não é falta de acesso:
+    // entrava na conta e no pedido ao administrador, pedindo leitura de tabela que só estava lenta.
+    const fromRun = r.gaps.filter((g) => /: (denied|no_filter)$/.test(g)).map((g) => g.split(':')[0] ?? '').filter(Boolean);
     return [...new Set([...fromAccess, ...fromRun])];
   }, [access, r.gaps]);
   const expired = (c?.notes ?? []).some((n) => n.startsWith('traces_expired'));
@@ -205,7 +230,7 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
       {r.gaps.length > 0 && (
         <div class="notice info small">
           <div class="title">{s.gapsTitle}</div>
-          <div>{r.gaps.join(' · ')}</div>
+          <div>{r.gaps.map((g) => gapLabel(g, lang)).join(' · ')}</div>
         </div>
       )}
       {r.transactionChain && (
@@ -218,24 +243,21 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
 
       {!c && r.unaudited && <div class="stack"><div class="ul"><UnauditedDetail r={r} /></div></div>}
       {c && (
-        <div class={`seg-tabs ${advanced ? 't7' : ''}`} role="tablist" ref={tabsRef} style={`--ix:${ind.x}px;--iw:${ind.w}px`}>
+        <div class={`seg-tabs ${advanced ? 't7' : ''} ${moreTabs ? 'more' : ''}`} role="tablist" ref={tabsRef} style={`--ix:${ind.x}px;--iw:${ind.w}px`}>
           <span class="ind" aria-hidden="true" />
           {([['answer', P.tabAnswer, 0], ['trace', P.tabTrace, c.trace?.length ?? 0], ['proof', P.tabProof, c.evidence[0]?.facts.length ?? 0], ['history', P.tabHistory, r.changes.length + (r.unaudited ? 1 : 0)], ['flows', P.tabFlows, 0], ['versions', P.vrTab, 0], ...(advanced ? [['advanced', P.adv.tab, 0]] : [])] as [Tab, string, number][]).map(([k, label, n]) => (
             <button role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
-              {label}{k !== 'answer' && n > 0 && <i>{n}</i>}{k === 'proof' && (denied.length > 0 || r.unaudited || expired) && <span class="wdot" />}
+              {label}{k !== 'answer' && n > 0 && <i>{n}</i>}{k === 'proof' && (denied.length > 0 || r.unaudited || expired) && <span class="wdot" role="img" aria-label={s.gapsTitle} title={s.gapsTitle} />}
             </button>
           ))}
         </div>
       )}
 
       {!c && <History r={r} origin={origin} sel={-1} onPick={() => undefined} />}
-      <div class="tabpane" key={`${tab}-${sel}-${r.target.field}`}>
+      {!KEEP.has(tab) && <div class="tabpane" role="tabpanel" key={`${tab}-${sel}-${r.target.field}`}>
       {c && tab === 'answer' && <Answer r={r} c={c} origin={origin} field={field} denied={denied} expired={expired} goProof={() => setTab('proof')} copy={copy} toastFn={toast} />}
       {c && tab === 'trace' && <Trace r={r} c={c} origin={origin} field={field} denied={denied} expired={expired} />}
       {c && tab === 'proof' && <Proof r={r} c={c} origin={origin} field={field} denied={denied} expired={expired} access={access} copy={copy} />}
-      {c && tab === 'flows' && <FlowsTab target={r.target} origin={origin} field={r.target.field} />}
-      {c && tab === 'versions' && <VersionsTab target={r.target} origin={origin} title={r.target.display ?? r.target.table} />}
-      {c && advanced && tab === 'advanced' && <AdvancedTab r={r} c={c} origin={origin} field={field} {...(me ? { me } : {})} />}
       {c && tab === 'history' && (
         <>
           <div class="seg2 hist-switch" role="group">
@@ -248,7 +270,12 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
         </>
       )}
 
-      </div>
+      </div>}
+      {/* Flows, Versões e Avançado buscam dados e guardam o que a pessoa fez (simulação, comparação, quem enxerga): ficam
+          montados depois da primeira visita, só escondidos. Antes, trocar de aba desmontava tudo e o trabalho se perdia. */}
+      {c && (kept.has('flows') || tab === 'flows') && <div class={tab === 'flows' ? 'tabpane' : 'tabkeep'} role="tabpanel" hidden={tab !== 'flows'}><FlowsTab target={r.target} origin={origin} field={r.target.field} /></div>}
+      {c && (kept.has('versions') || tab === 'versions') && <div class={tab === 'versions' ? 'tabpane' : 'tabkeep'} role="tabpanel" hidden={tab !== 'versions'}><VersionsTab target={r.target} origin={origin} title={r.target.display ?? r.target.table} /></div>}
+      {c && advanced && (kept.has('advanced') || tab === 'advanced') && <div class={tab === 'advanced' ? 'tabpane' : 'tabkeep'} role="tabpanel" hidden={tab !== 'advanced'} key={`adv-${sel}`}><AdvancedTab r={r} c={c} origin={origin} field={field} {...(me ? { me } : {})} /></div>}
       <div class="footer">
         <span>{fmt(s.timing, { calls: r.timing.calls, ms: r.timing.totalMs })}</span>
         <button class="btn ghost sm" title={s.reloadHint} onClick={() => { void send({ type: 'clear-cache', origin }).then(() => { toast(s.reloaded); onField(r.target.field); }); }}>{Glyph.refresh} {s.reloadMeta}</button>
@@ -270,7 +297,7 @@ function Answer({ r, c, origin, field, denied, expired, goProof, copy, toastFn }
   ].filter(Boolean);
   const summary = () => fmt(P.summary, {
     rec: r.target.display, field, old: valueLabel(r, c.oldValue), new: valueLabel(r, c.newValue), when: when(c.at),
-    who: top?.artifact.name ?? '?', type: top ? s.type[top.type] : '?', cert: top ? P.certainty[top.grade] : P.noCause,
+    who: top ? et(top.artifact.name) : '?', type: top ? s.type[top.type] : '?', cert: top ? P.certainty[top.grade] : P.noCause,
     facts: (top?.facts ?? []).map((f) => `• ${factText(f.kind, field)}`).join('\n'),
   });
   const link = top?.artifact.sysId && top.artifact.table ? recordLink(origin, top.artifact.table, top.artifact.sysId) : null;
@@ -297,7 +324,7 @@ function Answer({ r, c, origin, field, denied, expired, goProof, copy, toastFn }
             <span class="ic">{typeGlyph[top.type]}</span>
             <div class="grow">
               <div class="k">{P.whoChanged} · {top.type === 'user_action' && top.facts.some((f) => f.kind === 'integration_user') ? (P.kind as Record<string, string>).user_integration : top.type === 'user_action' && top.facts.some((f) => /\/api\//.test(f.detail)) ? (P.kind as Record<string, string>).user_api : P.kind[top.type]}</div>
-              <div class="nm">{top.artifact.name}</div>
+              <div class="nm">{et(top.artifact.name)}</div>
               <div class="tech">{s.type[top.type]}</div>
             </div>
           </div>
@@ -322,17 +349,17 @@ function Answer({ r, c, origin, field, denied, expired, goProof, copy, toastFn }
       {alt && (
         <button class="alt" onClick={goProof}>
           <span class="ic sm">{typeGlyph[alt.type]}</span>
-          <span class="grow">{P.otherPossibility} <b>{alt.artifact.name}</b></span>
+          <span class="grow">{P.otherPossibility} <b>{et(alt.artifact.name)}</b></span>
           <span class="pill">{P.likelihood[alt.grade]}</span>
         </button>
       )}
       {/* Mais de uma outra possibilidade: lista secundária, recolhida, com os nomes no resumo. */}
       {alts.length > 1 && (
-        <Fold cls="alts" title={P.otherPossibilities} count={alts.length} hint={alts.map((e) => e.artifact.name).slice(0, 3).join(', ') + (alts.length > 3 ? '…' : '')}>
+        <Fold cls="alts" title={P.otherPossibilities} count={alts.length} hint={alts.map((e) => et(e.artifact.name)).slice(0, 3).join(', ') + (alts.length > 3 ? '…' : '')}>
           {alts.map((e) => (
             <button class="li alt-row" onClick={goProof}>
               <span class="ic sm">{typeGlyph[e.type]}</span>
-              <span class="grow"><b>{e.artifact.name}</b><div class="det">{lossReason(e, field)}</div></span>
+              <span class="grow"><b>{et(e.artifact.name)}</b><div class="det">{lossReason(e, field)}</div></span>
               <span class="pill">{P.likelihood[e.grade]}</span>
             </button>
           ))}
@@ -348,7 +375,7 @@ function Answer({ r, c, origin, field, denied, expired, goProof, copy, toastFn }
 // ---------- Rastro ----------
 export function traceTitle(r: Investigation, c: Change, it: TraceItem, field: string): string {
   const key = it.kind === 'form' && it.label === 'Workspace' ? 'formWs' : it.kind;
-  return fmt((P.tr as Record<string, string>)[key] ?? it.kind, { user: it.user ?? '', label: it.label, field, old: valueLabel(r, c.oldValue), new: valueLabel(r, c.newValue) });
+  return fmt((P.tr as Record<string, string>)[key] ?? it.kind, { user: it.user ?? '', label: et(it.label ?? ''), field, old: valueLabel(r, c.oldValue), new: valueLabel(r, c.newValue) });
 }
 
 const traceIcon: Record<string, preact.JSX.Element> = {
@@ -386,12 +413,12 @@ function Trace({ r, c, origin, field, denied, expired }: { r: Investigation; c: 
         <div class="t"><b>{p.full}</b>{it.cause ? <span class="tag">{P.cause}</span> : it.user ? <span class="muted">{it.user}</span> : null}</div>
         <div class="x"><span class="ti">{isWrite ? Glyph.rule : traceIcon[it.kind]}</span>{isWrite ? P.otherWrite : isChange && long ? fmt(P.tr.changeLong ?? P.tr.change ?? '', { field }) : traceTitle(r, c, it, field)}</div>
         {isChange && long && <ChangedLines oldText={c.oldValue ?? ''} newText={c.newValue ?? ''} />}
-        {(it.kind === 'async' || it.kind === 'job') && <div class="sub2">{it.label}</div>}
+        {(it.kind === 'async' || it.kind === 'job') && <div class="sub2">{et(it.label ?? '')}</div>}
         {it.sent !== undefined && <div class="sub2">{long ? (sentIsNew(it.sent, c.newValue ?? '') ? fmt(P.sentNew, { field }) : fmt(P.sentOther, { field })) : fmt(P.sent, { field, value: valueLabel(r, it.sent) })}</div>}
         {isWrite && <ul class="fw">{(it.fields ?? []).slice(0, 6).map((f) => <li><b>{otherName(r, f.field)}</b> <OtherVal r={r} f={f.field} v={f.oldValue} origin={origin} /> → <OtherVal r={r} f={f.field} v={f.newValue} origin={origin} /></li>)}{(it.fields?.length ?? 0) > 6 && <li class="muted">{fmt(P.moreFields, { n: (it.fields?.length ?? 0) - 6 })}</li>}</ul>}
         {isChange && it.fields?.length ? <div class="sub2 muted">{fmt(P.sameWrite, { list: it.fields.map((f) => otherName(r, f.field)).join(', ') })}</div> : null}
         <div class="src">
-          <span>{P.srcName[it.source] ?? it.source}{isChange || isWrite ? ` · ${fmt(P.checkpoint, { n: it.checkpoint ?? c.checkpoint })}` : ''}{it.kind === 'form' || it.kind === 'api' ? ` · ${it.label}` : ''}</span>
+          <span>{P.srcName[it.source] ?? it.source}{isChange || isWrite ? ` · ${fmt(P.checkpoint, { n: it.checkpoint ?? c.checkpoint })}` : ''}{it.kind === 'form' || it.kind === 'api' ? ` · ${et(it.label ?? '')}` : ''}</span>
           {it.ref && <a class="see" href={refLink(origin, it.ref)} target="_blank" rel="noreferrer">{P.seeInSn} {Glyph.open}</a>}
         </div>
       </li>
@@ -609,7 +636,7 @@ export function lossReason(e: Evidence, field: string): string {
 function Other({ e, origin, field, day }: { e: Evidence; origin: string; field: string; day: string }) {
   const link = e.artifact.sysId && e.artifact.table ? recordLink(origin, e.artifact.table, e.artifact.sysId) : null;
   return (
-    <Fold cls="why-not" title={fmt(P.whyNotOther, { name: e.artifact.name })} hint={lossReason(e, field)} badge={<span class="pill">{P.likelihood[e.grade]}</span>}>
+    <Fold cls="why-not" title={fmt(P.whyNotOther, { name: et(e.artifact.name) })} hint={lossReason(e, field)} badge={<span class="pill">{P.likelihood[e.grade]}</span>}>
       {e.gaps.map((g) => <div class="li"><span class="ck x">–</span><span class="grow">{localizeTimes(g, day)}</span></div>)}
       {e.facts.map((f) => <FactRow kind={f.kind} detail={localizeTimes(f.detail, day)} source={f.source} field={field} ok={f.points >= 0} />)}
       {link && <div class="pad"><a href={link} target="_blank" rel="noreferrer">{Glyph.open} {fmt(P.openArtifact, { what: P.what[e.artifact.table ?? ''] ?? s.openInStudio })}</a></div>}
@@ -685,6 +712,7 @@ function History({ r, origin, sel, onPick, open, onOpen, onTrace }: { r: Investi
       {rows.length > 0 && <Fold cls="hist-fold" title={fmt(P.histList, { field })} count={rows.length} hint={curHint} open={open} onToggle={onOpen}>
       {r.changes.length > 0 && <div class="li"><span class="grow muted small">{P.historyIntro}</span></div>}
       {r.olderChanges ? <div class="li"><span class="ck w">!</span><span class="grow small">{fmt(P.olderChanges, { n: r.olderChanges })}</span></div> : null}
+      {r.auditTruncated ? <div class="li"><span class="ck w">!</span><span class="grow small">{s.auditTruncated}</span></div> : null}
       <div class="hist hist-in">
         {rows.map(({ at, i }) => {
           const p = parts(at);
@@ -775,6 +803,13 @@ export function DiffSummary({ oldText, newText, onOpen }: { oldText: string; new
 export function DiffOverlay({ at, title, sub, oldText, newText, onClose }: { at: { x: number; y: number }; title: string; sub: string; oldText: string; newText: string; onClose: () => void }) {
   const [closing, setClosing] = useState(false);
   const close = () => { setClosing(true); setTimeout(onClose, 220); };
+  // O foco entra na janela ao abrir e volta para o botão que a abriu ao fechar.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    box.current?.querySelector<HTMLElement>('.ohead .icon-btn')?.focus();
+    return () => { before?.focus?.(); };
+  }, []);
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
   const sideBySide = async () => {
     if (isDemo) return;
@@ -787,7 +822,7 @@ export function DiffOverlay({ at, title, sub, oldText, newText, onClose }: { at:
     await chrome.windows.create({ url: chrome.runtime.getURL(`src/diff/index.html?k=${encodeURIComponent(key)}`), type: 'popup', width: 1200, height: 860 });
   };
   return (
-    <div class={`overlay ${closing ? 'closing' : ''}`} role="dialog" aria-label={title} style={`--ox:${at.x}px;--oy:${at.y}px`}>
+    <div ref={box} class={`overlay ${closing ? 'closing' : ''}`} role="dialog" aria-modal="true" aria-label={title} style={`--ox:${at.x}px;--oy:${at.y}px`}>
       <div class="ohead">
         <div class="grow"><b>{title}</b><div class="muted small">{sub}</div></div>
         {!isDemo && <button class="btn sm" onClick={sideBySide}>{Glyph.detach} {P.diffSide}</button>}

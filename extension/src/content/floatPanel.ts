@@ -3,7 +3,8 @@ import { TRAIL_MINI } from '../shared/mark';
  * Painel flutuante: o mesmo painel do Trail (src/sidepanel), num iframe dentro da própria página do ServiceNow.
  * Sem a faixa do navegador por cima: o único cabeçalho é o do próprio painel, que também serve para arrastar.
  *
- *  - Abre sempre do tamanho do painel lateral: altura toda da tela, encostado na direita.
+ *  - Na primeira vez abre do tamanho do painel lateral: altura toda da tela, encostado na direita. Depois abre onde
+ *    a pessoa deixou (lado, largura, altura, posição), guardado por instância no chrome.storage.local.
  *  - Só fecha no X. Minimizar vira uma bolinha do Trail no canto; um clique volta.
  *  - Arrastar pelo cabeçalho solta o painel; soltar perto de uma borda encosta de novo (direita ou esquerda).
  *    Duplo clique no cabeçalho encosta na direita. A borda de dentro muda a largura.
@@ -30,6 +31,8 @@ const ASSISTANT_ID = 'trail-assistant';
 
 const ASSISTANT_CSS = `
 :host{all:initial}
+/* Página impressa sai sem a bolinha (o !important vence o all:initial acima e qualquer estilo da página). */
+@media print{:host{display:none!important}}
 :host([data-motion="off"]) *{animation:none!important;transition:none!important}
 .bub{all:unset;position:fixed;z-index:2147483646;width:${BUBBLE_SIZE}px;height:${BUBBLE_SIZE}px;border-radius:50%;cursor:grab;touch-action:none;user-select:none;
   background:#032d42;display:grid;place-items:center;box-shadow:0 10px 28px rgba(0,0,0,.35),0 0 0 3px rgba(98,216,78,.25);
@@ -49,6 +52,8 @@ const ASSISTANT_CSS = `
 
 const CSS = `
 :host{all:initial}
+/* Página impressa sai sem o painel. */
+@media print{:host{display:none!important}}
 :host([data-motion="off"]) *{animation:none!important;transition:none!important}
 .pane{position:fixed;z-index:2147483645;top:${GAP}px;height:calc(100vh - ${2 * GAP}px);box-sizing:border-box;display:flex;flex-direction:column;
   background:var(--bg);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.32),0 2px 8px rgba(0,0,0,.18);
@@ -105,6 +110,8 @@ interface State {
   host: HTMLElement; root: ShadowRoot; pane: HTMLElement; tabId: number; dock: Dock; w: number; ready: boolean; src: string; theme: 'dark' | 'light';
   /** Altura escolhida pela pessoa quando encostado; sem ela, a tela toda. */
   h?: number;
+  /** Solto: onde a pessoa deixou e com que altura. Na tela vai sempre ajustado para caber (ver place). */
+  free?: { left: number; top: number; h: number };
 }
 let st: State | null = null;
 let bubble: HTMLButtonElement | null = null;
@@ -134,15 +141,116 @@ export function setFloatMotion(on: boolean): void {
   }
 }
 
-/** Atalho de teclado da página: abre o painel, ou esconde na bolinha se ele já está aberto. */
+/**
+ * Atalho de teclado: abre o painel, ou esconde na bolinha se ele já está aberto. Vale para a tecla apertada na página
+ * e para a apertada dentro do painel (o iframe avisa com `trail-float-key`). Quem usa o teclado continua nele: ao
+ * abrir, o foco entra no painel; ao esconder, volta para onde estava na página.
+ */
 export function toggleFloatByKey(tabId: number, theme?: 'dark' | 'light'): void {
-  if (st && !minimized) minimize(); else if (st) restore(); else openFloat(tabId, { theme });
+  if (st && !minimized) {
+    const frame = st.root.querySelector('iframe');
+    // Na janela sempre visível: fecha a janela e fica a bolinha, como o botão de esconder de lá.
+    if (pip) { pip.close(); minimize(true); } else minimize();
+    focusPage(frame);
+    return;
+  }
+  if (st) restore(); else openFloat(tabId, { theme });
+  focusPanel();
+}
+
+/** Onde o foco estava na página quando o atalho abriu o painel: é para lá que ele volta quando o atalho esconde. */
+let focusBack: HTMLElement | null = null;
+/** O atalho abriu o painel antes de o iframe carregar: o foco é confirmado quando ele avisa que está pronto. */
+let focusWhenReady = false;
+function focusPanel(): void {
+  const s = st;
+  if (!s) return;
+  try {
+    // No Workspace o campo fica dentro de shadow DOM: document.activeElement é só o componente de fora.
+    let a = document.activeElement as HTMLElement | null;
+    while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement as HTMLElement;
+    focusBack = a && a !== document.body && a !== document.documentElement && a.getRootNode() !== s.root ? a : null;
+    s.root.querySelector('iframe')?.focus({ preventScroll: true });
+    focusWhenReady = !s.ready;
+  } catch { /* foco é conforto: nunca é motivo para o atalho falhar */ }
+}
+function focusPage(frame: HTMLIFrameElement | null): void {
+  const back = focusBack;
+  focusBack = null;
+  focusWhenReady = false;
+  try {
+    // Sai do iframe (que vai sumir) antes de devolver o foco: senão as teclas continuavam indo para o painel escondido.
+    frame?.blur();
+    window.focus();
+    if (back?.isConnected) back.focus({ preventScroll: true });
+  } catch { /* idem */ }
 }
 let disposed = false;
 let onOutside: ((e: PointerEvent) => void) | null = null;
 const extOrigin = (() => { try { return new URL(chrome.runtime.getURL('')).origin; } catch { return ''; } })();
 
 const bubbleKey = (origin: string) => `trail.bubble:${origin}`;
+
+// ---------- onde a pessoa deixou o painel (por instância, como a posição da bolinha) ----------
+// Em memória só, o painel voltava para a direita, na largura padrão, a cada página aberta. Não é por aba: quem
+// arruma o painel num registro quer encontrá-lo igual no próximo, em qualquer aba da mesma instância.
+interface Geom { dock: Dock; w: number; h?: number; left?: number; top?: number; fh?: number }
+const floatKey = `trail.float:${location.origin}`;
+/** O que está guardado (ou o que a pessoa acabou de escolher nesta página). */
+let geom: Geom | null = null;
+let geomAsked = false;
+
+function parseGeom(v: unknown): Geom | null {
+  const g = v as Partial<Geom> | null | undefined;
+  const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+  if (!g || typeof g !== 'object' || !num(g.w) || (g.dock !== 'right' && g.dock !== 'left' && g.dock !== 'free')) return null;
+  if (g.dock !== 'free') return { dock: g.dock, w: g.w, ...(num(g.h) ? { h: g.h } : {}) };
+  return num(g.left) && num(g.top) && num(g.fh) ? { dock: 'free', w: g.w, left: g.left, top: g.top, fh: g.fh, ...(num(g.h) ? { h: g.h } : {}) } : null;
+}
+
+/** Lê uma vez só. Se o painel abriu antes de a leitura voltar, ele vai para o lugar guardado assim que ela chega. */
+function loadGeom(): void {
+  if (geomAsked) return;
+  geomAsked = true;
+  try {
+    void chrome.storage.local.get(floatKey).then((o: Record<string, unknown>) => {
+      // A pessoa já mexeu no painel nesta página (geom preenchido): vale o que ela acabou de fazer.
+      if (disposed || geom) return;
+      geom = parseGeom(o[floatKey]);
+      if (geom && st && !drag && !st.pane.classList.contains('sizing')) applyGeom(st, geom);
+    }).catch(() => undefined);
+  } catch { /* sem chrome.storage (testes de interface) ou contexto inválido */ }
+}
+
+function applyGeom(s: State, g: Geom): void {
+  s.dock = g.dock;
+  s.w = g.w;
+  s.h = g.h;
+  s.free = g.dock === 'free' ? { left: g.left ?? 0, top: g.top ?? 0, h: g.fh ?? MIN_H } : undefined;
+  place(s);
+}
+
+/** Grava quando um gesto termina (soltar o arrasto, soltar a borda, encostar), nunca a cada movimento do ponteiro. */
+function saveGeom(s: State): void {
+  const r = Math.round;
+  geom = { dock: s.dock, w: r(s.w), ...(s.h ? { h: r(s.h) } : {}), ...(s.dock === 'free' && s.free ? { left: r(s.free.left), top: r(s.free.top), fh: r(s.free.h) } : {}) };
+  try { void chrome.storage.local.set({ [floatKey]: geom }).catch(() => undefined); } catch { /* contexto inválido */ }
+}
+
+/**
+ * Painel solto: guarda onde ficou. Lê do estilo (o arrasto e as bordas escrevem left, top e height em px), porque a
+ * medida na tela pode estar no meio da animação de abrir; a medida só entra se o estilo não tiver número.
+ */
+function rememberFree(s: State): void {
+  const p = s.pane, r = p.getBoundingClientRect();
+  const px = (v: string, fallback: number): number => { const n = parseFloat(v); return Number.isFinite(n) ? n : fallback; };
+  s.free = { left: px(p.style.left, r.left), top: px(p.style.top, r.top), h: px(p.style.height, r.height) };
+}
+
+/** Painel solto nunca some da tela: sobra sempre um pedaço do cabeçalho para pegar (os mesmos limites do arrasto). */
+function clampFree(left: number, top: number, w: number): { left: number; top: number } {
+  return { left: Math.min(Math.max(left, 60 - w), vw() - 60), top: Math.min(Math.max(top, 0), innerHeight - 44) };
+}
 const maxBubbleTop = () => Math.max(BUBBLE_MARGIN, innerHeight - BUBBLE_MARGIN - BUBBLE_SIZE);
 const bubbleTop = (y: number) => BUBBLE_MARGIN + y * (maxBubbleTop() - BUBBLE_MARGIN);
 const maxBubbleLeft = () => Math.max(BUBBLE_MARGIN, innerWidth - BUBBLE_MARGIN - BUBBLE_SIZE);
@@ -306,6 +414,7 @@ export function disposeFloat(): void {
   disposed = true;
   st = null;
   minimized = false;
+  focusBack = null;
   pip?.close(); pip = null;
   hideBalloon();
   bubble = null;
@@ -329,13 +438,25 @@ function place(s: State): void {
   p.classList.toggle('left', s.dock === 'left');
   p.classList.toggle('free', s.dock === 'free');
   p.style.width = `${s.w}px`;
-  if (s.dock === 'free') return;
+  if (s.dock === 'free') {
+    // Sem posição guardada é o arrasto que acabou de soltar o painel da borda: quem posiciona é o próprio arrasto.
+    if (!s.free) return;
+    // A posição guardada não muda aqui: a janela pode ter encolhido só por um momento. O que muda é onde aparece.
+    const c = clampFree(s.free.left, s.free.top, s.w);
+    p.style.left = `${c.left}px`;
+    p.style.top = `${c.top}px`;
+    p.style.height = `${Math.max(MIN_H, Math.min(s.free.h, innerHeight - 2 * GAP))}px`;
+    return;
+  }
   p.style.top = `${GAP}px`;
   p.style.height = s.h ? `${Math.min(s.h, innerHeight - 2 * GAP)}px` : `calc(100vh - ${2 * GAP}px)`;
   p.style.left = s.dock === 'right' ? `${vw - s.w - GAP}px` : `${GAP}px`;
 }
 
+/** Tema das preferências: vale também para o painel aberto pelo clique na bolinha, que não informa tema. */
+let knownTheme: 'dark' | 'light' | undefined;
 export function setFloatTheme(theme: 'dark' | 'light'): void {
+  knownTheme = theme;
   if (!st) return;
   st.theme = theme;
   st.pane.classList.toggle('dark', theme === 'dark');
@@ -348,7 +469,7 @@ export function openFloat(tabId: number, opts: { theme?: 'dark' | 'light'; minim
   if (st) { if (minimized) restore(); return; }
   hideBubble();
   minimized = false;
-  const theme = opts.theme ?? 'dark';
+  const theme = opts.theme ?? knownTheme ?? 'dark';
   const host = document.createElement('div');
   host.id = HOST_ID;
   if (!motionOn) host.dataset.motion = 'off';
@@ -358,11 +479,13 @@ export function openFloat(tabId: number, opts: { theme?: 'dark' | 'light'; minim
   document.documentElement.appendChild(host);
   const pane = root.querySelector<HTMLElement>('.pane')!;
   st = { host, root, pane, tabId, dock: 'right', w: W, ready: false, src, theme };
-  place(st);
+  // Onde a pessoa deixou da última vez; sem nada guardado (ou ainda lendo), o padrão: encostado na direita.
+  if (geom) applyGeom(st, geom); else { place(st); loadGeom(); }
   save(true);
   // Instância que bloqueia o iframe da extensão (política de segurança): cai para a janela separada.
   const s0 = st;
-  setTimeout(() => { if (st === s0 && !s0.ready) { closeFloat(false); chrome.runtime.sendMessage({ type: 'open-panel', mode: 'window' }).catch(() => undefined); } }, 6000);
+  // Fecha gravando o estado: sem isso o painel "aberto" voltava a tentar (e a abrir a janela) a cada página.
+  setTimeout(() => { if (st === s0 && !s0.ready) { closeFloat(); chrome.runtime.sendMessage({ type: 'open-panel', mode: 'window' }).catch(() => undefined); } }, 6000);
   wireResize(st);
   wireTab(st);
   if (opts.minimized) minimize(true);
@@ -440,13 +563,13 @@ function dragMove(s: State, x: number, y: number, px: number): void {
     if (s.dock !== 'free') {
       // Solta da borda: vira um cartão um pouco menor que a tela, sob o ponteiro.
       s.dock = 'free';
+      s.free = undefined;
       place(s);
       s.pane.style.height = `${Math.min(innerHeight - 24, 680)}px`;
       drag.top = 12 - dy;
     }
   }
-  const l = Math.min(Math.max(drag.left + dx, 60 - s.w), vw() - 60);
-  const t = Math.min(Math.max(drag.top + dy, 0), innerHeight - 44);
+  const { left: l, top: t } = clampFree(drag.left + dx, drag.top + dy, s.w);
   s.pane.style.left = `${l}px`; s.pane.style.top = `${t}px`;
   const snap = s.root.querySelector<HTMLElement>('.snap')!;
   const edge = px <= SNAP ? 'left' : px >= vw() - SNAP ? 'right' : '';
@@ -461,7 +584,10 @@ function dragEnd(s: State, px: number): void {
   if (!d?.moved) return;
   if (px <= SNAP) s.dock = 'left';
   else if (px >= vw() - SNAP) s.dock = 'right';
+  // Continua solto: fica onde foi largado (antes do place, que posiciona pelo que está guardado).
+  if (s.dock === 'free') rememberFree(s); else s.free = undefined;
   place(s);
+  saveGeom(s);
 }
 
 const RZ = ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((d) => `<div class="rz ${d}" data-d="${d}" aria-hidden="true"></div>`).join('');
@@ -477,7 +603,9 @@ function wireResize(s: State): void {
       const d = h.dataset.d ?? '';
       const r0 = s.pane.getBoundingClientRect();
       const x0 = e.clientX, y0 = e.clientY;
+      let changed = false;
       const move = (ev: PointerEvent) => {
+        changed = true;
         const dx = ev.clientX - x0, dy = ev.clientY - y0;
         let { left, top, width, height } = r0;
         if (d.includes('e')) width = r0.width + dx;
@@ -496,7 +624,13 @@ function wireResize(s: State): void {
         if (d.includes('s')) s.h = height >= innerHeight - 2 * GAP - 4 ? undefined : height;
         s.pane.style.left = s.dock === 'right' ? `${vw() - width - GAP}px` : `${GAP}px`;
       };
-      const end = () => { s.pane.classList.remove('sizing'); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', end); h.removeEventListener('pointercancel', end); };
+      const end = () => {
+        s.pane.classList.remove('sizing'); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', end); h.removeEventListener('pointercancel', end);
+        // Só um clique na borda não muda nada: não grava.
+        if (!changed || st !== s) return;
+        if (s.dock === 'free') rememberFree(s);
+        saveGeom(s);
+      };
       h.addEventListener('pointermove', move); h.addEventListener('pointerup', end); h.addEventListener('pointercancel', end);
     });
   }
@@ -523,7 +657,9 @@ async function togglePin(): Promise<void> {
   if (!api) { chrome.runtime.sendMessage({ type: 'open-panel', mode: 'window' }).catch(() => undefined); return; }
   let w: Window;
   // O clique na bolinha (dentro do iframe) conta como gesto também para esta página.
-  try { w = await api.requestWindow({ width: s.w, height: Math.min(screen.availHeight - 60, 900) }); } catch { return; }
+  // O navegador recusou (sem gesto válido, bloqueado por política, já existe outra): em vez de o botão não fazer
+  // nada, o mesmo caminho de quando a API não existe.
+  try { w = await api.requestWindow({ width: s.w, height: Math.min(screen.availHeight - 60, 900) }); } catch { chrome.runtime.sendMessage({ type: 'open-panel', mode: 'window' }).catch(() => undefined); return; }
   if (st !== s) { w.close(); return; }
   pip = w;
   const bg = s.theme === 'light' ? '#f4f6f8' : '#0f171d';
@@ -552,17 +688,27 @@ function onPanelMessage(d: PanelMsg, fromPip: boolean): void {
       case 'trail-float-pin': pip?.close(); return;
       case 'trail-float-min': pip?.close(); minimize(true); return;
       case 'trail-float-close': closeFloat(); return;
+      case 'trail-float-key': toggleFloatByKey(st.tabId, st.theme); return;
     }
     return;
   }
   // Posição do ponteiro na página: o iframe manda a dele, relativa ao próprio painel.
   const px = () => st!.pane.getBoundingClientRect().left + (d?.cx ?? 0);
   switch (d?.type) {
-    case 'trail-float-ready': st.ready = true; return;
+    case 'trail-float-ready': {
+      st.ready = true;
+      // Aberto pelo atalho antes de o iframe carregar: confirma o foco nele, se a pessoa não o levou para outro lugar.
+      const a = document.activeElement;
+      if (focusWhenReady && !minimized && (!a || a === document.body || a === st.host)) { try { st.root.querySelector('iframe')?.focus({ preventScroll: true }); } catch { /* foco é conforto */ } }
+      focusWhenReady = false;
+      return;
+    }
     case 'trail-float-drag': dragStart(st, d.sx ?? 0, d.sy ?? 0); return;
     case 'trail-float-move': dragMove(st, d.sx ?? 0, d.sy ?? 0, px()); return;
     case 'trail-float-drop': dragEnd(st, px()); return;
-    case 'trail-float-dock': st.dock = 'right'; place(st); return;
+    case 'trail-float-dock': st.dock = 'right'; st.free = undefined; place(st); saveGeom(st); return;
+    // O atalho do painel apertado com o foco dentro dele: o iframe avisa, e vale o mesmo que apertar na página.
+    case 'trail-float-key': toggleFloatByKey(st.tabId, st.theme); return;
     case 'trail-float-min': minimize(); return;
     case 'trail-float-close': closeFloat(); return;
     case 'trail-float-pin': void togglePin(); return;
@@ -572,9 +718,14 @@ function onPanelMessage(d: PanelMsg, fromPip: boolean): void {
 // Esc na página fecha o painel, menos quando a pessoa está digitando num campo ou há um diálogo aberto.
 function onEscape(e: KeyboardEvent): void {
   if (e.key !== 'Escape' || !st || minimized || e.defaultPrevented) return;
-  const a = document.activeElement as HTMLElement | null;
+  // No Workspace o campo fica dentro de shadow DOM: document.activeElement é só o componente de fora.
+  let a = document.activeElement as HTMLElement | null;
+  while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement as HTMLElement;
   if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
-  if (document.querySelector('dialog[open], .modal.in, .modal.show, [role="dialog"][aria-modal="true"]')) return;
+  // Só diálogo visível conta: o formulário do ServiceNow mantém um `div.sn-light-box.modal` com aria-modal="true"
+  // escondido na página o tempo todo, e com ele o Esc nunca fechava o painel (visto na PDI, 06/12/2026).
+  const dialogs = document.querySelectorAll<HTMLElement>('dialog[open], .modal.in, .modal.show, [role="dialog"][aria-modal="true"]');
+  if ([...dialogs].some((d) => d.getClientRects().length > 0)) return;
   closeFloat();
 }
 addEventListener('keydown', onEscape);
@@ -586,3 +737,5 @@ function onMessage(e: MessageEvent): void {
 function onResize(): void { if (st) place(st); placeBubble(); }
 addEventListener('message', onMessage);
 addEventListener('resize', onResize);
+// Só o quadro de cima tem painel. Lido já ao carregar, o lugar guardado quase sempre chega antes de o painel abrir.
+if (window === window.top) loadGeom();

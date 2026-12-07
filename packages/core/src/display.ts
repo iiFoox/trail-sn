@@ -16,6 +16,15 @@ export interface DisplayNames {
 type Q = (table: string, query: string, fields: string[], limit: number) => Promise<Row[]>;
 const SYS_ID = /^[0-9a-f]{32}$/;
 
+/**
+ * Ordem de preferência do idioma de um rótulo de opção (sys_choice): o do usuário, depois o inglês, depois qualquer
+ * outro. Antes o inglês ganhava sempre, mesmo com o idioma do usuário informado, e quem usa a instância em português
+ * via "In Progress" no painel e "Em andamento" no formulário.
+ */
+export function languageRank(language = 'en'): (l: string | undefined) => number {
+  return (l) => (l === language ? 0 : l === 'en' ? 1 : 2);
+}
+
 /** Documentação da tabela mais específica; dentro dela, idioma pedido antes do inglês. */
 export function fieldLabels(docs: Row[], dict: Row[], tables: string[], language = 'en'): Record<string, string> {
   const rank = (name?: string) => { const i = tables.indexOf(name ?? ''); return i < 0 ? 99 : i; };
@@ -74,8 +83,10 @@ export async function resolveDisplay(q: Q, tables: string[], wanted: Record<stri
     const el = d.element ?? '';
     if (!(el in out.refs) && d.internal_type === 'reference' && d.reference) out.refs[el] = d.reference;
   }
-  // A tabela mais específica ganha (incident.state 2 = In Progress; task.state 2 = Work in Progress); depois o inglês.
-  for (const c of [...choices].sort((a, b) => rank(a.name) - rank(b.name) || (a.language === 'en' ? -1 : 0) - (b.language === 'en' ? -1 : 0))) {
+  // A tabela mais específica ganha (incident.state 2 = In Progress; task.state 2 = Work in Progress); depois o idioma
+  // do usuário e, na falta dele, o inglês.
+  const lang = languageRank(language);
+  for (const c of [...choices].sort((a, b) => rank(a.name) - rank(b.name) || lang(a.language) - lang(b.language))) {
     const m = (out.values[c.element ?? ''] ??= {});
     if (c.value && c.label && !(c.value in m)) m[c.value] = c.label;
   }

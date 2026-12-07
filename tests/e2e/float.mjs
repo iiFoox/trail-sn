@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = resolve(here, '../../extension/dist');
 const shotDir = process.argv[2];
-writeFileSync(resolve(dist, '_float-test.html'), '<!doctype html><meta charset="utf-8"><title>t</title><body style="margin:0;font:14px system-ui;background:#fff"><div style="padding:30px">Formulário de teste <input id="page-input" aria-label="Campo de teste"></div><script src="content.js"></script></body>');
+writeFileSync(resolve(dist, '_float-test.html'), '<!doctype html><meta charset="utf-8"><title>t</title><body style="margin:0;font:14px system-ui;background:#fff"><div style="padding:30px">Formulário de teste <input id="page-input" aria-label="Campo de teste"></div><div class="sn-light-box modal" role="dialog" aria-modal="true" style="display:none"></div><script src="content.js"></script></body>');
 const ctx = await chromium.launchPersistentContext(mkdtempSync(resolve(tmpdir(), 'trail-float-')), { headless: true, channel: 'chromium', locale: 'pt-BR', args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`] });
 const errors = [];
 try {
@@ -169,12 +169,16 @@ try {
   const gone = await page.evaluate(() => !document.getElementById('trail-float'));
   if (!gone) errors.push('o Esc não fechou');
   if (!(await bubble.isVisible())) errors.push('o Esc não devolveu a bolinha');
-  // Reabrir: volta ao tamanho padrão mesmo depois de ter mexido.
+  // Reabrir: volta como a pessoa deixou (1.4.9: tamanho e lugar ficam guardados por instância). O último gesto acima
+  // deixou o painel encostado à direita na largura padrão, e é assim que ele volta.
   await page.evaluate(() => window.__trailFloat.openFloat(1, { theme: 'light' }));
   await page.waitForTimeout(600);
   const re = await pane();
   if (re.w !== 420 || re.x !== 1280 - 420 - 8 || re.h !== 800 - 16) errors.push('reabrir não voltou ao tamanho do painel: ' + JSON.stringify(re));
-  // Esc no campo da página não fecha; fora dele, fecha.
+  const savedGeom = await page.evaluate(async () => Object.entries(await chrome.storage.local.get(null)).find(([k]) => k.startsWith('trail.float:'))?.[1]);
+  if (!savedGeom || savedGeom.dock !== 'right' || savedGeom.w !== 420) errors.push('tamanho e lugar do painel não ficaram guardados: ' + JSON.stringify(savedGeom));
+  // Esc no campo da página não fecha; fora dele, fecha. A página tem um diálogo escondido com aria-modal="true",
+  // como o formulário real do ServiceNow (visto na PDI em 06/12/2026): ele não pode impedir o Esc.
   await page.locator('#page-input').focus();
   await page.keyboard.press('Escape');
   await page.waitForTimeout(350);

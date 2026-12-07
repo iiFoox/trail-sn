@@ -69,6 +69,8 @@ Observado na Service Operations Workspace da PDI (2026-10-19): a URL é `/now/so
 
 Implementação: `deepWalk` atravessa shadow roots abertos, encontra `^(sn|now)-record-` com `name` válido e anexa o ícone ao rótulo. Como mutações dentro de shadow roots não chegam ao `MutationObserver` do documento, a varredura roda após cliques (troca de aba), após navegação SPA e em alguns instantes iniciais. Teste offline em `tests/e2e/content-workspace.mjs`. Falta validar na SOW real com a extensão carregada (passo 1 do status).
 
+**Atualização de 06/12/2026 (1.4.9).** Na PDI desta data o rótulo não fica mais no shadow root do componente do campo, e sim um nível abaixo (`now-input`, `now-textarea`, dentro de um `now-popover`); a busca desce os shadow roots do próprio campo. Os campos de baixo só são montados ao rolar, então `wheel` também dispara a varredura. O ícone é reposto quando o rótulo é redesenhado (vale "o ícone ainda está na página", não mais a marcação do componente). Anotações (`work_notes`, `comments`) não têm rótulo e ficam sem ícone.
+
 ## 12. Interface (etapa 1.3)
 
 Tokens em `extension/src/shared/ui.css`: navy `#032d42` no topo, teal `#1f8476` como ação, superfícies `#f7f9fb`/`#eef2f5`, graus verde/âmbar/cinza, raio 10 px, sombra leve, Lato → system-ui. Painel com cabeçalho do registro (número, hierarquia, chip do campo), três abas (Mudanças, Suspeitos, Acesso), linha do tempo com ponto colorido pelo melhor grau, cartões de evidência com ícone por tipo, barra de pontuação e fatos expansíveis, avisos de retenção e de auditoria ausente, gaveta fixa "Investigar um campo". Modo demo (`?demo=1`) para capturas sem instância. Ícone na página: traço de trilha em círculo de 16 px, teal no hover.

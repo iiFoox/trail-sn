@@ -16,6 +16,7 @@ import { trackedTab } from '../shared/tabRef';
 import { humanField, isDemo, lang } from './format';
 import { kindIcon } from './kinds';
 import { Fold } from './Fold';
+import { et } from '../shared/engineText';
 
 const s = t(getPrefs().lang);
 const P = s.p;
@@ -69,7 +70,7 @@ export function Writers({ r, res, origin, labels, field, bare = false }: { r: In
           {list.map((i) => {
             const writes = i.values.slice(0, 3).map((v) => r.labels?.[v] ?? v).join(', ');
             return (
-              <div class="li one" title={`${P.fmWhen}: ${i.when}${i.on && i.on !== r.target.table ? ` · ${i.on}` : ''}`}>
+              <div class="li one" title={`${P.fmWhen}: ${et(i.when)}${i.on && i.on !== r.target.table ? ` · ${i.on}` : ''}`}>
                 <span class="ck" title={s.type[i.kind as keyof typeof s.type] ?? i.kind}>{typeGlyph[i.kind] ?? Glyph.check}</span>
                 <div class="grow">{i.sysId ? <a href={recordLink(origin, i.table, i.sysId)} target="_blank" rel="noreferrer">{i.name}</a> : i.name}{writes && <span class="muted small"> · {P.fmWrites} {writes}</span>}</div>
               </div>
