@@ -10,6 +10,22 @@ Convenções:
 
 ---
 
+## 2026-12-07 — 1.4.9: cenários na PDI, boas-vindas uma vez e primeira execução (Claude)
+
+Continuação da revisão de 06/12, a pedido do dono. Commit `f6a7808` com tudo da véspera; este bloco entra no commit seguinte. Sem push.
+
+- **Cenários de teste na PDI (o dono autorizou criar registros e pediu para não apagar nada).** A PDI estava sem a bateria antiga. Montados de novo, com os scripts que o projeto já tinha (`pdi-setup-fase1-rest.js`, `pdi-setup-fase2-rest.js`) e as ações disparadas de verdade: 11 salvamentos pelo formulário (`g_form.setValue` + o "Save" do cabeçalho, gerando transação de formulário com os valores enviados) e gravações pela API. Nesta PDI, mudar impacto ou urgência torna *Work notes* obrigatório; o script preenche.
+  - Ficaram na PDI: 7 regras `[PT]`, um client script e uma regra de atribuição `[PT]`, o grupo `[PT] Rede`, 16 incidentes e um problema `[PT]`, e o usuário `pt.trail.r149.itil` (sem senha).
+  - No repositório: `tests/regression/pdi-cdp/` (`montar-cenarios.mjs`, `rodar-bateria.mjs`, `README.md`) e `tests/regression/cases-r149.json` (31 casos que acham o registro pelo texto, não pelo número: valem em qualquer PDI). Ligam-se a um navegador já logado, sem senha no código.
+  - **Resultado:** 30 de 31 casos, **igual no motor da 1.4.8 e no da 1.4.9** (nenhuma diferença caso a caso), mediana de 3,7 s e 29 chamadas. O que falha nos dois é `F1-MANY` (60 gravações seguidas pela API): a regra nativa "task reopener" (candidata, 35) sai à frente da pessoa (30). Fica para olhar na pontuação.
+- **Boas-vindas uma única vez (pedido do dono: "no máximo 1x").** Era uma vez por registro, e o aviso voltava a cada registro novo. Agora aparece só na primeira vez; quem já foi saudado em qualquer registro não vê de novo. `tests/e2e/reload.mjs` ajustado.
+- **Primeira execução:** permissão negada no clique do ícone deixa um "!" no ícone da extensão naquela aba, com o motivo no título (antes nada acontecia); o painel vazio, sem instância, oferece "Ver um exemplo" (modo de demonstração) e "Conectar uma instância".
+- **Contraste dos ícones dos campos:** cinza mais escuro e sem transparência (era cerca de 2,6:1 sobre branco).
+- **Testes:** 1216 unitários, 12 suítes e2e, typecheck e build OK.
+- **Em aberto (acabamento):** linha do tempo montada pelo log de transações (mudança de vazio para vazio; gravações que se fundem sem `sys_modCount`); "Rodaram neste salvamento" somando regras só previstas; retenção fixa na tela; páginas que não são de tabela (`ui_page.do`) viram "tabela"; Alt+Shift+T fixo na página; alternador de tema fora de sincronia com Configurações; links dentro de linhas clicáveis (o link fica; falta separar os dois para leitor de tela); demais plurais; ficha da loja, notas da versão e site.
+
+---
+
 ## 2026-12-06 — 1.4.9: correções da revisão de bugs, UX e QA (Claude)
 
 Revisão completa da 1.4.8 (leitura do código e painel em modo demo) e correção do que dava para corrigir com segurança sem instância. Branch `fix/1.4.9-revisao`, a partir de `feat/1.4.8-log-transacoes`. **Sem commit e sem push:** aguardando o dono. Depois das correções, teste na PDI com a extensão carregada (bloco "Teste na PDI" abaixo), que achou mais três problemas, também corrigidos.

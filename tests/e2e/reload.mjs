@@ -63,9 +63,12 @@ try {
   await otherTab.waitForTimeout(350);
   if (await otherTab.locator('#trail-assistant').locator('.balloon').isVisible()) errors.push('boas-vindas repetidas em outra aba do mesmo registro');
   await otherTab.close();
+  // 1.4.9: a saudação aparece uma única vez; outro registro não a traz de volta.
   await page.goto(`${ORIGIN}/incident.do?sys_id=${'c'.repeat(32)}`);
-  await balloon.waitFor({ state: 'visible', timeout: 5000 });
-  out.welcomeOtherRecord = true;
+  await page.waitForFunction(() => document.querySelectorAll('.trail-host').length > 0 && !!document.getElementById('trail-assistant'));
+  await page.waitForTimeout(900);
+  out.welcomeOtherRecord = await balloon.isVisible();
+  if (out.welcomeOtherRecord) errors.push('boas-vindas repetidas ao abrir outro registro');
   await page.goto(`${ORIGIN}/incident.do?sys_id=${'b'.repeat(32)}`);
   await page.waitForFunction(() => document.querySelectorAll('.trail-host').length > 0 && !!document.getElementById('trail-assistant'));
   await page.waitForTimeout(400);
@@ -80,8 +83,9 @@ try {
     await chrome.storage.local.set(seed);
   });
   await page.goto(`${ORIGIN}/incident.do?sys_id=${'d'.repeat(32)}`);
-  await balloon.waitFor({ state: 'visible', timeout: 5000 });
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => document.querySelectorAll('.trail-host').length > 0 && !!document.getElementById('trail-assistant'));
+  await page.waitForTimeout(1200);
+  if (await balloon.isVisible()) errors.push('boas-vindas repetidas depois de já ter saudado');
   const pruned = await welcomedKeys();
   out.welcomedAfterPrune = pruned.length;
   if (pruned.length > 200 || pruned.some((k) => k.includes('://'))) errors.push('limpeza das boas-vindas não aconteceu: ' + pruned.length);

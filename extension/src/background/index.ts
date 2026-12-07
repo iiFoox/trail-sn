@@ -519,6 +519,14 @@ async function openConnectionPrompt(tab: chrome.tabs.Tab, origin: string): Promi
     await chrome.action.setPopup({ tabId: tab.id, popup: '' }).catch(() => undefined);
   }
 }
+async function flagNotConnected(tabId: number): Promise<void> {
+  const en = (await loadPrefs().catch(() => undefined))?.lang === 'en';
+  await chrome.action.setBadgeBackgroundColor({ tabId, color: '#b45309' }).catch(() => undefined);
+  await chrome.action.setBadgeText({ tabId, text: '!' }).catch(() => undefined);
+  await chrome.action.setTitle({ tabId, title: en
+    ? 'Trail is not connected to this instance: without the permission it cannot read it. Click again to connect.'
+    : 'Trail não está conectada nesta instância: sem a permissão não dá para ler. Clique de novo para conectar.' }).catch(() => undefined);
+}
 // Só dispara quando o painel lateral não abre sozinho (modos "na página" e "janela").
 chrome.action.onClicked.addListener((tab) => {
   const url = tab.url;
@@ -528,7 +536,10 @@ chrome.action.onClicked.addListener((tab) => {
     const request = chrome.permissions.request({ origins: [`${origin}/*`] });
     const enabledBefore = isEnabled(origin);
     void request.then(async (granted) => {
-      if (!granted) return;
+      // Permissão negada: antes nada acontecia e a pessoa ficava sem saber. O ícone da extensão ganha um aviso nesta aba
+      // (sem a permissão não dá para mostrar nada dentro da página); um novo clique pede de novo.
+      if (!granted) { await flagNotConnected(tab.id!); return; }
+      await chrome.action.setBadgeText({ tabId: tab.id!, text: '' }).catch(() => undefined);
       const enabled = await enabledBefore;
       await activateOrigin(origin);
       if (!enabled) await openFloat(tab.id!);

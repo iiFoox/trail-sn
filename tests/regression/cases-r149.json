@@ -1,0 +1,266 @@
+[
+ {
+  "id": "F1-ASSIGN",
+  "table": "incident",
+  "field": "assignment_group",
+  "expectedType": "assignment_rule",
+  "minGrade": "probable",
+  "sd": "[PT] F1-ASSIGN"
+ },
+ {
+  "id": "F1-SEQ-async",
+  "table": "incident",
+  "field": "impact",
+  "expectedType": "br_async",
+  "expectedName": "[PT] F1 async",
+  "minGrade": "probable",
+  "sd": "[PT] F1-SEQ"
+ },
+ {
+  "id": "F1-SEQ-before",
+  "table": "incident",
+  "field": "impact",
+  "changeIndex": 1,
+  "expectedType": "br_before",
+  "expectedName": "[PT] F1 before",
+  "minGrade": "confirmed",
+  "sd": "[PT] F1-SEQ"
+ },
+ {
+  "id": "F1-MANY",
+  "table": "incident",
+  "field": "state",
+  "expectedType": "user_action",
+  "minGrade": "candidate",
+  "maxMs": 3000,
+  "sd": "[PT] F1-MANY"
+ },
+ {
+  "id": "F1-REST",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "user_action",
+  "minGrade": "candidate",
+  "sd": "[PT] F1-REST"
+ },
+ {
+  "id": "F1-LOOKUP",
+  "table": "incident",
+  "field": "priority",
+  "expectedType": "data_lookup",
+  "minGrade": "probable",
+  "sd": "[PT] F1-LOOKUP"
+ },
+ {
+  "id": "F1-CLIENT",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "client_script",
+  "minGrade": "probable",
+  "sd": "[PT] F1-CLIENT"
+ },
+ {
+  "id": "F1-OTHER",
+  "table": "problem",
+  "field": "impact",
+  "expectedType": "br_before",
+  "expectedName": "[PT] F1 problem",
+  "minGrade": "confirmed",
+  "sd": "[PT] F1-OTHER"
+ },
+ {
+  "id": "F2-USER-contact",
+  "table": "incident",
+  "field": "contact_type",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-USER"
+ },
+ {
+  "id": "F2-USER-desc",
+  "table": "incident",
+  "field": "description",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-USER"
+ },
+ {
+  "id": "F2-USER-urg",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-USER"
+ },
+ {
+  "id": "F2-CLIENT-desc",
+  "table": "incident",
+  "field": "description",
+  "expectedType": "client_script",
+  "minGrade": "probable",
+  "expectedName": "[PT] F2 client",
+  "sd": "[PT] F2-CLIENT"
+ },
+ {
+  "id": "F2-CLIENT-imp",
+  "table": "incident",
+  "field": "impact",
+  "expectedType": "client_script",
+  "minGrade": "probable",
+  "expectedName": "[PT] F2 client",
+  "sd": "[PT] F2-CLIENT"
+ },
+ {
+  "id": "F2-CLIENT-contact",
+  "table": "incident",
+  "field": "contact_type",
+  "expectedType": "user_action",
+  "minGrade": "probable",
+  "sd": "[PT] F2-CLIENT"
+ },
+ {
+  "id": "F2-BEFORE-desc",
+  "table": "incident",
+  "field": "description",
+  "expectedType": "br_before",
+  "minGrade": "confirmed",
+  "expectedName": "[PT] F2 before",
+  "sd": "[PT] F2-BEFORE"
+ },
+ {
+  "id": "F2-BEFORE-urg",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "br_before",
+  "minGrade": "confirmed",
+  "expectedName": "[PT] F2 before",
+  "sd": "[PT] F2-BEFORE"
+ },
+ {
+  "id": "F2-BEFORE-contact",
+  "table": "incident",
+  "field": "contact_type",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-BEFORE"
+ },
+ {
+  "id": "F2-AFTER-desc",
+  "table": "incident",
+  "field": "description",
+  "expectedType": "br_after",
+  "minGrade": "probable",
+  "expectedName": "[PT] F2 after",
+  "sd": "[PT] F2-AFTER"
+ },
+ {
+  "id": "F2-AFTER-urg",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "br_after",
+  "minGrade": "probable",
+  "expectedName": "[PT] F2 after",
+  "sd": "[PT] F2-AFTER"
+ },
+ {
+  "id": "F2-AFTER-contact",
+  "table": "incident",
+  "field": "contact_type",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-AFTER"
+ },
+ {
+  "id": "F2-ASYNC-desc",
+  "table": "incident",
+  "field": "description",
+  "expectedType": "br_async",
+  "minGrade": "probable",
+  "expectedName": "[PT] F2 async",
+  "sd": "[PT] F2-ASYNC"
+ },
+ {
+  "id": "F2-ASYNC-urg",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "br_async",
+  "minGrade": "probable",
+  "expectedName": "[PT] F2 async",
+  "sd": "[PT] F2-ASYNC"
+ },
+ {
+  "id": "F2-ASYNC-contact",
+  "table": "incident",
+  "field": "contact_type",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-ASYNC"
+ },
+ {
+  "id": "F2-REST-desc",
+  "table": "incident",
+  "field": "description",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-REST"
+ },
+ {
+  "id": "F2-REST-contact",
+  "table": "incident",
+  "field": "contact_type",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-REST"
+ },
+ {
+  "id": "F2-REST-urg",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-REST"
+ },
+ {
+  "id": "F2-MIXED-contact",
+  "table": "incident",
+  "field": "contact_type",
+  "expectedType": "user_action",
+  "minGrade": "confirmed",
+  "sd": "[PT] F2-MIXED"
+ },
+ {
+  "id": "F2-MIXED-desc",
+  "table": "incident",
+  "field": "description",
+  "expectedType": "client_script",
+  "minGrade": "probable",
+  "expectedName": "[PT] F2 client",
+  "sd": "[PT] F2-MIXED"
+ },
+ {
+  "id": "F2-MIXED-urg",
+  "table": "incident",
+  "field": "urgency",
+  "expectedType": "br_before",
+  "minGrade": "confirmed",
+  "expectedName": "[PT] F2 mixed",
+  "sd": "[PT] F2-MIXED"
+ },
+ {
+  "id": "R149-BR",
+  "table": "incident",
+  "field": "impact",
+  "expectedType": "br_before",
+  "expectedName": "[PT] R149 before",
+  "minGrade": "probable",
+  "sd": "[PT] R149-BR"
+ },
+ {
+  "id": "R149-MUITAS",
+  "table": "incident",
+  "field": "category",
+  "expectedType": "user_action",
+  "minGrade": "candidate",
+  "sd": "[PT] R149-MUITAS"
+ }
+]

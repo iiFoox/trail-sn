@@ -282,6 +282,14 @@ export function App() {
             {state?.ctx?.sysId
               ? <div>{fmt(s.p.ux.emptyOnRecord, { rec: state.ctx.display ?? state.ctx.table ?? '' })}</div>
               : <div>{s.noContext}</div>}
+            {/* Quem acabou de instalar e ainda não tem instância aberta: o painel mostra um exemplo e o caminho para
+                conectar uma instância com endereço próprio. Antes o modo de demonstração só existia por URL. */}
+            {!isDemo && !origin && (
+              <div class="row" style="justify-content:center;gap:8px;margin-top:12px">
+                <button class="btn sm" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('src/sidepanel/index.html?demo=1&window=1') })}>{Glyph.search} {s.emptyDemo}</button>
+                <button class="btn sm ghost" onClick={() => chrome.runtime.openOptionsPage()}>{Glyph.gear} {s.emptyOptions}</button>
+              </div>
+            )}
           </div>
         )}
       </main>

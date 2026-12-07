@@ -146,11 +146,12 @@ function onFrameKey(e: MessageEvent): void {
 addEventListener('message', onFrameKey);
 
 /**
- * Boas-vindas uma vez para cada registro, quando a bolinha está visível.
- * Para não virar histórico de navegação, o storage guarda só um resumo (SHA-256) de origem+tabela+registro,
- * e apenas os últimos WELCOME_MAX: os mais antigos são apagados a cada gravação.
+ * Boas-vindas uma única vez: na primeira vez que a bolinha aparece num registro, e nunca mais. Até a 1.4.8 era uma vez
+ * por registro, e o aviso voltava a cada registro novo que a pessoa abria (pedido do dono em 07/12/2026: no máximo uma
+ * vez). Quem já foi saudado em qualquer registro não vê de novo. O storage guarda só um resumo (SHA-256) da instância;
+ * as chaves antigas, por registro, são reduzidas às WELCOME_MAX mais recentes.
  */
-const WELCOME_MAX = 200;
+const WELCOME_MAX = 20;
 const welcomePending = new Set<string>();
 async function welcomeKey(id: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id)));
@@ -167,22 +168,23 @@ async function pruneWelcomed(): Promise<void> {
 }
 function welcome(): void {
   if (window !== window.top || !ctx.table || !ctx.sysId || !chrome.storage?.local || !globalThis.crypto?.subtle) return;
-  const id = `${origin}:${ctx.table}:${ctx.sysId}`;
+  const id = origin;
   if (welcomePending.has(id)) return;
   welcomePending.add(id);
   const claim = async () => {
-    if (!checkContext() || id !== `${origin}:${ctx.table}:${ctx.sysId}` || !canShowAssistantMessage()) return false;
+    if (!checkContext() || !canShowAssistantMessage()) return false;
     const k = await welcomeKey(id);
-    const o = await chrome.storage.local.get(k);
-    if (o[k] || !canShowAssistantMessage()) return false;
-    await chrome.storage.local.set({ [k]: Date.now() });
-    await pruneWelcomed().catch(() => undefined);
-    return true;
+    const all = await chrome.storage.local.get(null);
+    const seen = Object.keys(all).filter((x) => x.startsWith('welcomed:'));
+    if (seen.length > WELCOME_MAX || seen.some((x) => x.includes('://'))) await pruneWelcomed().catch(() => undefined);
+    if (!all[k]) await chrome.storage.local.set({ [k]: Date.now() });
+    // Qualquer saudação anterior (desta instância, de outra, ou das antigas por registro) conta: não repete.
+    return seen.length === 0 && canShowAssistantMessage();
   };
-  // A trava evita que duas abas abertas no mesmo registro mostrem a saudação juntas.
-  const reserved = navigator.locks ? navigator.locks.request(`trail-welcome:${id}`, claim) : claim();
+  // A trava evita que duas abas abertas mostrem a saudação juntas.
+  const reserved = navigator.locks ? navigator.locks.request('trail-welcome', claim) : claim();
   void reserved.then((ok) => {
-    if (ok && checkContext() && id === `${origin}:${ctx.table}:${ctx.sysId}`) showAssistantMessage(strings.bubbleWelcome, strings.welcomeTitle);
+    if (ok && checkContext()) showAssistantMessage(strings.bubbleWelcome, strings.welcomeTitle);
   }).catch(() => undefined).finally(() => welcomePending.delete(id));
 }
 const origin = location.origin;
@@ -341,7 +343,7 @@ function makeIcon(field: string, title?: string, onClick?: () => void, label?: s
   root.innerHTML = `
     <style>
       button{all:unset;cursor:pointer;width:16px;height:16px;border-radius:50%;display:inline-grid;place-items:center;
-             color:#6e7984;background:transparent;border:1px solid #c3cbd3;transition:all .12s ease;opacity:.7}
+             color:#5b6773;background:transparent;border:1px solid #8f9aa6;transition:all .12s ease}
       button:hover,button:focus-visible{opacity:1;color:#62d84e;background:#032d42;border-color:#032d42;box-shadow:0 0 0 3px rgba(98,216,78,.22)}
       svg{width:12px;height:12px;display:block}
       /* Página impressa sai sem os ícones. Precisa do !important: o display do host vem no atributo style. */
