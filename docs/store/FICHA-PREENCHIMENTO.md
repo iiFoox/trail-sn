@@ -1,24 +1,29 @@
-# Ficha de preenchimento das lojas (Trail 1.4.8)
+# Ficha de preenchimento das lojas (Trail 1.4.9)
 
 Tudo pronto para copiar e colar, campo por campo. Os textos estão em texto puro, porque as lojas não aceitam markdown.
-Arquivos: pacote de loja `packages/trail-chrome-1.4.8.zip` (serve para Chrome e Edge); pacote da pasta carregada manualmente `packages/trail-extensao-1.4.8.zip`; imagens nesta pasta (`docs/store/`).
+Arquivos: pacote de loja `packages/trail-chrome-1.4.9.zip` (serve para Chrome e Edge); pacote da pasta carregada manualmente `packages/trail-extensao-1.4.9.zip`; imagens nesta pasta (`docs/store/`).
 
 | Campo | Arquivo | Tamanho | Chrome | Edge |
 |---|---|---|---|---|
-| Pacote da loja | `packages/trail-chrome-1.4.8.zip` | 293.069 bytes | obrigatório | obrigatório |
-| Pasta empacotada para instalação manual | `packages/trail-extensao-1.4.8.zip` | 294.797 bytes | não enviar | não enviar |
+| Pacote da loja | `packages/trail-chrome-1.4.9.zip` | 311.585 bytes | obrigatório | obrigatório |
+| Pasta empacotada para instalação manual | `packages/trail-extensao-1.4.9.zip` | 313.311 bytes | não enviar | não enviar |
 | Logo da loja | `logo-300.png` | 300×300 | — (usa o ícone do pacote) | obrigatório |
 | Capturas de tela | `shot-1-resposta.png` … `shot-5-flows.png` | 1280×800 | 1 a 5 | 1 a 6 |
 | Bloco promocional pequeno | `tile-440x280.png` | 440×280 | obrigatório | opcional |
 
 O nome localizado (`Trail — Perícia de registros ServiceNow` / `Trail — ServiceNow Record Forensics`) e a descrição curta vêm do próprio pacote no Chrome. No Edge, use os campos abaixo.
 
-## Notas da versão 1.4.8
+## Notas da versão 1.4.9
+PT: Mais precisão e um painel mais claro no que diz. Registros com mais de mil linhas de auditoria agora mostram a mudança mais recente de verdade, e a linha do tempo busca as transações das gravações mais novas. Gravações seguidas no mesmo segundo, comuns em integrações, aparecem todas, com quem gravou. Sessão expirada pede novo login em vez de dizer que o registro não existe, e trocar de usuário não reaproveita o acesso do anterior. No painel: botões para tentar de novo e para cancelar uma análise, aviso de boas-vindas uma única vez, tema claro sem clarão escuro ao abrir, arrasto que acompanha o ponteiro com a página em zoom e melhor uso pelo teclado. Não pede permissão nova.
+
+EN: More precise, and a panel that is clearer about what it says. Records with more than a thousand audit lines now show the truly latest change, and the timeline looks up the transactions of the most recent saves. Back-to-back saves in the same second, common with integrations, are all listed, with who saved. An expired session asks you to sign in again instead of saying the record does not exist, and switching users no longer reuses the previous user's access. In the panel: buttons to retry and to cancel an analysis, the welcome note shown only once, light theme with no dark flash on open, dragging that follows the pointer when the page is zoomed, and better keyboard use. No new permission is requested.
+
+## Notas da versão 1.4.8 (anterior)
 PT: Sem acesso à auditoria, o Trail agora reconstrói as mudanças de um campo a partir dos envios de formulário que a própria instância guarda: mostra quem salvou, o valor antes e depois, e as mudanças que nenhum formulário enviou (como as feitas por fluxos), com o intervalo em que aconteceram e os fluxos que rodaram nele. Só entra o que bate com o valor atual do registro; o que não dá para confirmar fica marcado. A visão do registro inteiro também passa a funcionar sem auditoria e avisa quando ela não está disponível. Nomes de valores de referência aparecem no lugar de códigos, fluxos do histórico têm link, e o painel ficou mais enxuto.
 
 EN: Without audit access, Trail now rebuilds a field's changes from the form submissions the instance itself keeps: it shows who saved, the value before and after, and the changes no form sent (such as those made by flows), with the interval in which they happened and the flows that ran in it. Only what matches the record's current value is shown; anything that cannot be confirmed is marked. The whole-record view also works without audit and says when the audit is unavailable. Reference values show their names instead of codes, flows in the history have links, and the panel is leaner.
 
-## Notas da versão 1.4.7 (anterior)
+## Notas da versão 1.4.7
 PT: Campos de outro registro mostrados no formulário (dot-walking, como solicitacao.number) agora têm o ícone: o Trail segue a referência e investiga o registro apontado. Sem acesso à auditoria, o Trail lê o histórico guardado do registro (History) para campos que não aparecem no histórico do formulário, e nunca provoca a criação desse histórico na instância. Mais precisão: um script do formulário que altera o valor ao salvar e regras que regravam o campo logo depois de uma gravação pela API não deixam mais a pessoa como autora certa.
 
 EN: Fields from another record shown on the form (dot-walking, like request.number) now have the icon: Trail follows the reference and investigates that record. Without audit access, Trail reads the record’s stored history (History) for fields that are not in the form history, and never causes that history to be created on the instance. More precise: a form script that changes the value on save, and rules that rewrite the field right after an API write, no longer leave the person as the certain author.

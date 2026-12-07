@@ -10,6 +10,29 @@ Convenções:
 
 ---
 
+## 2026-12-07 — 1.4.9: motor em rajadas de gravação e acabamento da interface (Claude)
+
+Quarto bloco do dia, continuação do "até ficar 100%". Entra num commit próprio na `fix/1.4.9-revisao`. Sem push.
+
+- **Motor: vai e volta rápido no mesmo campo (achado na PDI, vale também para a 1.4.8).** O filtro que tira a "cópia" que um `update()` de regra *after* deixa na auditoria descartava qualquer linha com o mesmo antes→depois até 2 s antes, mesmo com outra mudança no meio. Numa integração que grava 1→2, 2→1, 1→2 em menos de 2 s, a terceira gravação sumia como repetição da primeira: no `[PT] F1-MANY` (60 gravações pela API) sobravam **2 mudanças**, e a segunda aparecia como a mais recente. Agora só é cópia a linha que vem logo depois da original, sem outra mudança do campo entre as duas (`investigate.ts`). Na PDI: as 60 aparecem, a de cima é a do checkpoint 60 e o vai e volta é detectado.
+- **Motor: rajada pela API não vira "regra encadeada".** Com duas gravações no mesmo segundo, as regras que só citam o campo ganhavam +20 ("gravou em seguida") e passavam à frente de quem gravou. Quando cada gravação do instante tem a própria transação da pessoa neste registro, a regra sem nada que a ligue ao valor (mesmo valor, condição verdadeira, reação à mudança) não leva esses pontos; BR *before* nessa situação sai só na lista de quem gravou pela API, como já saía (`signatures/sameTransaction.ts`). O caso do Zurich 147f (regra *after* que grava o valor, com leitura pela API logo depois) continua igual: `cadeiaComLeituraApi.test.ts` passa sem mudança.
+- **Motor: condição com operador que o motor não calcula.** `state=3^caller_idDYNAMIC…` deixava a condição inteira sem resposta, e a regra nativa "Incident State Change to In Progress" ficava como provável (65) num registro com `state=1`. Operador conhecido da plataforma (dinâmico, comparações, datas) ou campo de outra tabela agora é um termo de resultado desconhecido: um termo **falso** ao lado decide; a condição nunca sai **verdadeira** por causa disso (o teste antigo que fixa esse comportamento continua passando).
+- **Motor: "O que rodou neste salvamento" lê também as regras da pseudo-tabela `global`** (as outras telas já liam).
+- **Bateria na PDI (motor do commit anterior × atual, 31 casos):** 30 casos idênticos; `F1-MANY` passou de "task reopener, candidata 35" para **a pessoa que gravou** (candidata 30). Ele ainda conta como falha só pelo limite de 3 s do caso (3,9 s; a mediana de todos os casos nesta PDI é 3,8 s).
+- **Interface:**
+  - Tema: o botão do cabeçalho e a escolha nas Configurações mostram a mesma coisa (cada um guardava a sua); a página de opções acompanha o que muda no painel; o tema claro vale antes do painel carregar (`assets/theme-boot.js` no `<head>`, porque a CSP não aceita script embutido), sem o clarão escuro.
+  - Atalho dos ícones: a página segue o atalho que o navegador tem hoje. Quem trocou em "atalhos de extensões" não tem mais o Alt+Shift+T antigo valendo junto, e o aviso e a página de opções mostram o atalho certo. Sem atalho atribuído, a página continua atendendo o Alt+Shift+T.
+  - Arrasto do painel com a página em zoom: o painel andava mais (ou menos) que o ponteiro. O zoom da aba vem do worker (`zoom-get`). Teste novo em `float.mjs` com 150%: desvio de 1 px (sem a correção, 79 px).
+  - "Verificar acesso de novo" mostra o resultado na hora e diz se mudou; "Limpar cache" confirma; o diagnóstico das opções avisa quando não conclui.
+  - "Quem enxerga": com 1 ou 2 letras a lista das pessoas do registro continua (com exatamente 2 ficava vazia), sem diferenciar maiúsculas.
+  - Teclado: Enter num link de dentro de uma linha clicável abre o link (abria a linha); só a aba ativa entra na ordem do Tab e as abas apontam para o painel (`aria-controls`); o "?" virou botão com balão que abre no foco, no toque e fecha no Esc.
+  - Atalho do painel escrito como no teclado da pessoa (Option e Cmd no Mac).
+- **Loja:** notas da versão 1.4.9 em `docs/store/FICHA-PREENCHIMENTO.md` e pacotes em `docs/store/packages/`. O manifesto é o da 1.4.8 fora a versão: não pede permissão nova. O envio é do dono.
+- **Testes:** 1223 unitários (5 novos), 12 suítes e2e (teste novo de arrasto com zoom em `float.mjs`; tema sincronizado e tema antes do módulo em `settings.mjs`), typecheck e build OK. Conferido no Edge com a PDI: análise do registro das 60 gravações, "Verificar acesso de novo", "Limpar cache", abas, "?" e sugestões de pessoa.
+- **Em aberto:** a pasta `../trail-extensao` (a que fica carregada no navegador do dono) não foi atualizada: é o que roda no navegador dele, fica para ele decidir. Site (`site/b3`, demonstrações) ainda na versão anterior. O limite de 3 s do `F1-MANY` não foi mexido. Leitor de tela de verdade, Agent Workspace legado e carga de produção continuam sem teste.
+
+---
+
 ## 2026-12-07 — 1.4.9: cenários na PDI, boas-vindas uma vez e primeira execução (Claude)
 
 Continuação da revisão de 06/12, a pedido do dono. Commit `f6a7808` com tudo da véspera; este bloco entra no commit seguinte. Sem push.
@@ -23,7 +46,7 @@ Continuação da revisão de 06/12, a pedido do dono. Commit `f6a7808` com tudo 
 - **Contraste dos ícones dos campos:** cinza mais escuro e sem transparência (era cerca de 2,6:1 sobre branco).
 - **Acabamento (terceiro commit do dia):** linha do tempo montada pelos envios de formulário não mostra mais campo mandado vazio sem valor original, e envios sem `sys_modCount` viram gravações separadas; "O que rodou neste salvamento" conta só o que tem registro de execução e diz ao lado quantas são só pela condição; "Rastro some em N dias" usa a retenção lida da instância (`Investigation.retentionDays`, em dias; o motor recebe em segundos); páginas da plataforma que não são tabela (`ui_page.do`, `nav_to.do`, `home.do`) não viram mais "tabela"; mais plurais. Conferido na PDI.
 - **Testes:** 1218 unitários, 12 suítes e2e, typecheck e build OK.
-- **Em aberto (acabamento):** Alt+Shift+T fixo na página; alternador de tema fora de sincronia com Configurações; links dentro de linhas clicáveis (o link fica; falta separar os dois para leitor de tela); demais plurais; ficha da loja, notas da versão e site.
+- **Em aberto (acabamento):** Alt+Shift+T fixo na página; alternador de tema fora de sincronia com Configurações; links dentro de linhas clicáveis (o link fica; falta separar os dois para leitor de tela); demais plurais; ficha da loja, notas da versão e site. (Os três primeiros e a ficha foram resolvidos no bloco seguinte, acima.)
 
 ---
 

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { investigate } from '../src/investigate';
+import { evalCondition } from '../src/util';
 import { recordTimeline } from '../src/timeline';
 import { evalExpr, type Env } from '../src/scriptEval';
-import { INC, T0, audit, build, scenario, shiftStr, tx } from './fixtures/builder';
+import { INC, T0, audit, br, build, scenario, shiftStr, tx } from './fixtures/builder';
 
 /** Revisão de 06/12/2026 (1.4.9): achados de corretude do motor. */
 describe('auditoria com mais linhas que o limite lido', () => {
@@ -170,5 +171,56 @@ describe('retenção da instância no resultado', () => {
     audit(s, 'description', 'a', 'b', T0, 'admin', 1);
     const r = await investigate(build(s), { table: 'incident', number: INC.number, field: 'description' }, { retention: { sysevent: 3 * 86400, syslog_transaction: 30 * 86400 } });
     expect(r.retentionDays).toEqual({ sysevent: 3, syslog_transaction: 30 });
+  });
+});
+
+describe('vai e volta rápido no mesmo campo', () => {
+  it('gravações 1→2, 2→1, 1→2, 2→1 em menos de 2 s são quatro mudanças, e a mais recente é a última', async () => {
+    const s = scenario();
+    audit(s, 'state', '1', '2', T0, 'admin', 1);
+    audit(s, 'state', '2', '1', T0, 'admin', 2);
+    audit(s, 'state', '1', '2', shiftStr(T0, 1), 'admin', 3);
+    audit(s, 'state', '2', '1', shiftStr(T0, 1), 'admin', 4);
+    const r = await investigate(build(s), { table: 'incident', number: INC.number, field: 'state' });
+    expect(r.changes.map((c) => c.checkpoint)).toEqual([4, 3, 2, 1]);
+  });
+
+  it('a cópia que um update() numa regra "after" deixa no checkpoint seguinte continua fora', async () => {
+    const s = scenario();
+    audit(s, 'state', '1', '2', T0, 'admin', 1);
+    audit(s, 'state', '1', '2', shiftStr(T0, 1), 'admin', 2);
+    const r = await investigate(build(s), { table: 'incident', number: INC.number, field: 'state' });
+    expect(r.changes.map((c) => c.checkpoint)).toEqual([1]);
+  });
+});
+
+describe('condição com operador que o motor não calcula', () => {
+  it('um termo falso decide, mesmo ao lado de "é (dinâmico)", comparação ou campo de outra tabela', () => {
+    const rec = { state: '1', priority: '3' };
+    expect(evalCondition('state=3^caller_idDYNAMIC90d1921e5f510100a9ad2572f2b477fe^EQ', rec)).toBe(false);
+    expect(evalCondition('state=3^priority>=2', rec)).toBe(false);
+    expect(evalCondition('state=3^caller_id.vip=true', rec)).toBe(false);
+  });
+
+  it('sem termo falso continua sem resposta; formato que não é termo continua tornando tudo não avaliável', () => {
+    const rec = { state: '1' };
+    expect(evalCondition('state=1^caller_idDYNAMIC90d1921e5f510100a9ad2572f2b477fe', rec)).toBeUndefined();
+    expect(evalCondition('state=3^Alguma coisa solta', rec)).toBeUndefined();
+  });
+});
+
+describe('rajada de gravações pela API no mesmo segundo', () => {
+  it('cada gravação com a própria chamada: a regra que só cita o campo não passa à frente de quem gravou', async () => {
+    const s = scenario();
+    br(s, 'PT reabre', 'before', 'current.state = new TaskStateUtil(current).getDefaultWorkState();');
+    br(s, 'PT fecha', 'before', 'current.state = new TaskStateUtil(current).getDefaultCloseState();');
+    for (let i = 0; i < 6; i++) {
+      audit(s, 'state', i % 2 ? '2' : '1', i % 2 ? '1' : '2', shiftStr(T0, Math.floor(i / 4)), 'admin', i + 1);
+      tx(s, shiftStr(T0, Math.floor(i / 4)), 'rest', `/api/now/table/incident/${INC.sysId}`, 'admin');
+    }
+    const r = await investigate(build(s), { table: 'incident', number: INC.number, field: 'state' });
+    expect(r.changes).toHaveLength(6);
+    expect(r.changes[0]!.evidence[0]!.type).toBe('user_action');
+    expect(r.changes[0]!.evidence.some((e) => e.facts.some((f) => f.kind === 'new_checkpoint_same_second'))).toBe(false);
   });
 });

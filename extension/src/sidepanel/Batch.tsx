@@ -155,7 +155,7 @@ function Row({ it, i, rec, origin, onOpen }: { it: BatchItem; i: number; rec: bo
   const c = it.cause;
   const open = () => onOpen(it.sysId, it.field);
   return (
-    <div class="h bt-row" role="button" tabIndex={0} style={`--i:${Math.min(i, 12)}`} onClick={open} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }}>
+    <div class="h bt-row" role="button" tabIndex={0} style={`--i:${Math.min(i, 12)}`} onClick={open} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } }}>
       <div class="c">
         <div class="what">{rec ? <b class="fl">{it.label ?? humanField(it.field ?? '')}</b> : <><b class="fl">{it.display}</b>{it.title && <span class="muted"> · {it.title}</span>}</>}</div>
         <div class="vals">

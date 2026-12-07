@@ -207,7 +207,31 @@ try {
     await chrome.storage.sync.set({ [key]: { ...p, showBubble: true } });
   });
   await bubble.waitFor({ state: 'visible' });
-  console.log(JSON.stringify({ opened, short, full, free, smallest, larger, left, back, shut, unshut, again, re, errors }, null, 1));
+  // Página com zoom (150%): o painel continua sob o ponteiro ao arrastar. O iframe manda o ponteiro em pixels de tela,
+  // que o zoom não escala; sem a correção o painel andava 1,5 vez o que a mão andou.
+  await bubble.click();
+  await page.waitForTimeout(700);
+  const zoomSet = await sw.evaluate(async () => { const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); await chrome.tabs.setZoom(t.id, 1.5); return chrome.tabs.getZoom(t.id); });
+  await page.waitForTimeout(500);
+  const zFrame = page.frames().find((f) => f.url().includes('sidepanel/index.html'));
+  await zFrame.evaluate(() => { window.__pt = []; const h = document.querySelector('header.topbar'); for (const t of ['pointerdown', 'pointermove']) h.addEventListener(t, (e) => window.__pt.push({ t, x: e.clientX }), true); });
+  const zh = await (await zFrame.$('header.topbar')).boundingBox();
+  await page.mouse.move(zh.x + 100, zh.y + 15);
+  await page.mouse.down();
+  await page.mouse.move(zh.x + 40, zh.y + 40, { steps: 6 });
+  await page.waitForTimeout(120);
+  await page.mouse.move(zh.x - 60, zh.y + 60, { steps: 10 });
+  await page.waitForTimeout(250);
+  // Mais um passo curto com o painel já parado: o que o iframe lê aqui é a posição do ponteiro dentro do cabeçalho.
+  await page.mouse.move(zh.x - 61, zh.y + 60);
+  await page.waitForTimeout(250);
+  const zpts = await zFrame.evaluate(() => window.__pt);
+  await page.mouse.up();
+  const zoomDrift = zpts.length > 2 ? Math.abs(zpts[zpts.length - 1].x - zpts[0].x) : -1;
+  if (zoomSet !== 1.5) errors.push('não deu para pôr a página em 150%: ' + zoomSet);
+  else if (zoomDrift < 0 || zoomDrift > 6) errors.push('com zoom de 150% o painel não ficou sob o ponteiro ao arrastar: desvio de ' + zoomDrift + ' px no cabeçalho');
+  await sw.evaluate(async () => { const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); await chrome.tabs.setZoom(t.id, 1); });
+  console.log(JSON.stringify({ opened, short, full, free, smallest, larger, left, back, shut, unshut, again, re, zoomSet, zoomDrift, errors }, null, 1));
 } finally {
   await ctx.close();
   rmSync(resolve(dist, '_float-test.html'), { force: true });

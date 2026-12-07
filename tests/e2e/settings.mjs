@@ -133,6 +133,22 @@ try {
   if (out.themeLightAttr !== 'light' || out.themeLightSync !== 'light') {
     errors.push(`tema Claro falhou: data-theme="${out.themeLightAttr}", sync.theme="${out.themeLightSync}"`);
   }
+  // (6) O botão de tema do cabeçalho, com a folha aberta, muda também a escolha marcada nela (antes cada um ficava com a sua).
+  await page.click('header.topbar button[aria-label="Alternar tema claro/escuro"]');
+  await page.waitForTimeout(200);
+  out.themeAfterToggle = await page.evaluate(() => document.documentElement.dataset.theme);
+  out.themeRadioAfterToggle = (await page.textContent('[role="radiogroup"][aria-label="Tema"] button[aria-checked="true"]'))?.trim();
+  if (out.themeAfterToggle !== 'dark' || out.themeRadioAfterToggle !== 'Escuro') errors.push(`botão de tema não acompanhou nas Configurações: data-theme="${out.themeAfterToggle}", marcado="${out.themeRadioAfterToggle}"`);
+  await page.click('[role="radiogroup"][aria-label="Tema"] button:has-text("Claro")');
+  await page.waitForTimeout(200);
+
+  // (7) Tema claro vale antes do módulo do painel carregar (sem clarão escuro): com o módulo bloqueado, o <html> já é claro.
+  const early = await ctx.newPage();
+  await early.route('**/assets/sidepanel*.js', (r) => r.abort());
+  await early.goto(`chrome-extension://${id}/src/sidepanel/index.html?float=1&tab=1`, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+  out.themeBeforeModule = await early.evaluate(() => document.documentElement.dataset.theme);
+  if (out.themeBeforeModule !== 'light') errors.push(`tema claro não vale antes do módulo carregar: data-theme="${out.themeBeforeModule}"`);
+  await early.close();
 } finally {
   await ctx.close();
   try { rmSync(userDir, { recursive: true, force: true }); } catch { /* ignore */ }

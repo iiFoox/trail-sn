@@ -73,7 +73,21 @@ let showIcons = true;
 /** Preferências lidas: antes disso nenhum ícone é criado (o contexto é publicado na hora, sem esperar). */
 let prefsReady = false;
 const hosts = new Set<HTMLElement>();
-const KEY_HINT = 'Alt+Shift+T';
+/**
+ * Atalho dos ícones. O navegador é quem manda: se a pessoa trocou em "atalhos de extensões", a página não segura mais
+ * o Alt+Shift+T (antes os dois valiam, e o aviso citava o antigo). Sem atalho no navegador (outra extensão já usava), a
+ * página atende o Alt+Shift+T, como sempre.
+ */
+const DEFAULT_ICONS_KEY = 'Alt+Shift+T';
+let keyHint = DEFAULT_ICONS_KEY;
+let pageIconsKey = true;
+void chrome.runtime.sendMessage({ type: 'icons-key' }).then((r: { key?: string } | undefined) => {
+  const k = typeof r?.key === 'string' ? r.key : '';
+  if (!k) return;
+  keyHint = k;
+  // No Mac o navegador escreve o padrão com símbolos.
+  pageIconsKey = k === DEFAULT_ICONS_KEY || k === '⌥⇧T';
+}).catch(() => undefined);
 void loadPrefs().then((p) => { if (!checkContext()) return; strings = t(p.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); panelMode = p.panelMode; theme = resolvedTheme(p.theme); setFloatTheme(theme); panelKey = p.panelKey; setFloatMotion(p.motion); applyIcons(p.showIcons); prefsReady = true; decorateForm(); decorateList(); decoratePortal(); void restoreFloat(p); }).catch(() => undefined);
 
 // ---------- painel flutuante (só no quadro de cima) ----------
@@ -115,7 +129,7 @@ function onPrefsChanged(ch: { [key: string]: chrome.storage.StorageChange }, are
   }
   if (before.showIcons === after.showIcons) return;
   applyIcons(after.showIcons);
-  if (window === window.top) showAssistantMessage(fmt(after.showIcons ? strings.iconsShown : strings.iconsHidden, { key: KEY_HINT }));
+  if (window === window.top) showAssistantMessage(fmt(after.showIcons ? strings.iconsShown : strings.iconsHidden, { key: keyHint }));
 }
 chrome.storage?.onChanged?.addListener(onPrefsChanged);
 
@@ -133,7 +147,7 @@ function onShortcut(e: KeyboardEvent): void {
     else if (knownTabId !== undefined) toggleFloatByKey(knownTabId, theme);
     return;
   }
-  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== 'KeyT') return;
+  if (!pageIconsKey || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== 'KeyT') return;
   e.preventDefault();
   chrome.runtime.sendMessage({ type: 'toggle-icons' }).catch(() => undefined);
 }

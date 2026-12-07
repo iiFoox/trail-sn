@@ -437,6 +437,10 @@ const dict = {
     manualBad: 'Confira o que foi digitado: tabela e campo pelo nome técnico (por exemplo incident e short_description) e o número ou sys_id do registro.',
     handoffGone: 'Este conteúdo não está mais disponível. Volte ao painel do Trail e abra de novo.',
     auditTruncated: 'Este registro tem mais de 1000 linhas de auditoria: só as mais recentes entraram na análise. Mudanças muito antigas podem não aparecer.',
+    recheckSame: 'Verificado agora: o acesso continua o mesmo.',
+    recheckChanged: 'Verificado agora: o acesso mudou. Clique em Analisar de novo para refazer a análise com ele.',
+    cacheCleared: 'Cache limpo',
+    diagFail: 'Não deu para concluir. Confira se a instância está aberta e com a sessão ativa, e tente de novo.',
   },
   en: {
     prefsTitle: 'Appearance and language',
@@ -871,6 +875,10 @@ const dict = {
     manualBad: 'Check what you typed: table and field by technical name (for example incident and short_description) and the record number or sys_id.',
     handoffGone: 'This content is no longer available. Go back to the Trail panel and open it again.',
     auditTruncated: 'This record has more than 1,000 audit lines: only the most recent ones were analyzed. Very old changes may be missing.',
+    recheckSame: 'Checked just now: access is unchanged.',
+    recheckChanged: 'Checked just now: access changed. Click Analyze again to redo the analysis with it.',
+    cacheCleared: 'Cache cleared',
+    diagFail: 'Could not finish. Check that the instance is open and signed in, then try again.',
   },
 };
 

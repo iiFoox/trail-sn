@@ -1090,7 +1090,10 @@ details.box.fold2 > summary h4 { justify-content: flex-start; }
 :root[data-motion="off"] details.fold2 > summary .caret { transition: none !important; }
 /* "?" com a explicação no lugar dos subtítulos */
 .help { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--line-2); color: var(--muted); font: 700 10px var(--font); cursor: help; margin-left: 6px; vertical-align: 1px; flex: none; }
-.help:hover, .help:focus-visible { color: var(--fg); border-color: var(--fg-2); outline: none; }
+.help { background: none; padding: 0; line-height: 1; }
+.help:hover, .help:focus-visible { color: var(--fg); border-color: var(--fg-2); }
+.help-wrap { position: relative; display: inline-flex; flex: none; }
+.help-tip { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: max-content; max-width: min(260px, 78vw); padding: 7px 9px; border-radius: var(--r); border: 1px solid var(--line-2); background: var(--surface-2); color: var(--fg); font: 400 12px/1.4 var(--font); text-transform: none; letter-spacing: 0; text-align: left; white-space: normal; box-shadow: 0 6px 18px rgba(0,0,0,.28); }
 .sec-h .help { text-transform: none; }
 /* Estado agora (aba Regras): uma linha, três quadros pequenos e o porquê recolhido */
 .st-now .st-line { align-items: center; }
@@ -1114,7 +1117,7 @@ details.box.fold2 > summary h4 { justify-content: flex-start; }
 .vis-cands { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 details.box.vis { overflow: visible; }
 details.box.vis[open]::details-content { overflow: visible; }
-.sec-h:has(> .help) { flex-direction: row; align-items: center; }
+.sec-h:has(> .help), .sec-h:has(> .help-wrap) { flex-direction: row; align-items: center; }
 /* Sete abas (as seis de sempre + "Avançado"): uma linha só; no estreito rolam para o lado (a aba ativa fica à vista). */
 .seg-tabs.t7 { display: flex; overflow-x: auto; scrollbar-width: none; }
 .seg-tabs.t7::-webkit-scrollbar { display: none; }

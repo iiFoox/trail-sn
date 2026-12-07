@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../shared/i18n';
 import { Glyph } from '../shared/icons';
-import { applyMotion, applyTheme, comboFromEvent, DEFAULT_PANEL_KEY, getPrefs, savePrefs, type Prefs } from '../shared/prefs';
+import { applyMotion, applyTheme, comboFromEvent, comboLabel, DEFAULT_PANEL_KEY, getPrefs, onThemeApplied, savePrefs, type Prefs } from '../shared/prefs';
 
 const s = t(getPrefs().lang);
 
@@ -32,7 +32,9 @@ function Choice<T extends string>({ label, value, options, onChange }: { label: 
 export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: { demo: boolean; canPin: boolean; onPin: () => void; onClose: () => void; /** O painel acompanha na hora o que muda aqui (ex.: Modo avançado). */ onChange?: (patch: Partial<Prefs>) => void; /** Estado do Modo avançado no painel (no demo não vem do armazenamento). */ advanced?: boolean }) {
   const [p, setP] = useState<Prefs>(() => ({ ...getPrefs(), ...(advanced !== undefined ? { advanced } : {}) }));
   const [recording, setRecording] = useState(false);
-  const set = (patch: Partial<Prefs>) => {
+  // Tema trocado pelo botão do cabeçalho com esta folha aberta: a escolha marcada aqui acompanha.
+  useEffect(() => onThemeApplied((theme) => setP((cur) => (cur.theme === theme ? cur : { ...cur, theme }))), []);
+  const set =(patch: Partial<Prefs>) => {
     const next = { ...p, ...patch };
     setP(next);
     if ('theme' in patch) applyTheme(next.theme);
@@ -81,7 +83,7 @@ export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: {
         <div class="st-row">
           <span class="grow"><b>{s.stKey}</b><small>{s.stKeyHint}</small></span>
           <button type="button" class={`st-key ${recording ? 'rec' : ''}`} onClick={() => setRecording(!recording)}>
-            {recording ? s.stKeyPress : p.panelKey ? <kbd>{p.panelKey}</kbd> : s.stKeyNone}
+            {recording ? s.stKeyPress : p.panelKey ? <kbd>{comboLabel(p.panelKey)}</kbd> : s.stKeyNone}
           </button>
         </div>
         <div class="st-links">

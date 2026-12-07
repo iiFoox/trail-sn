@@ -30,6 +30,8 @@ export type Message =
   | { type: 'context'; ctx: PageContext }
   | { type: 'investigate'; origin: string; target: Target; token?: string; language?: string; mode?: import('./prefs').PanelMode; tabId?: number; /** Rótulo do campo e número do registro, só para o painel mostrar enquanto analisa. */ label?: string; display?: string }
   | { type: 'toggle-icons' }
+  /** Atalho que o navegador tem hoje para ligar e desligar os ícones ('' quando ficou sem atribuir). */
+  | { type: 'icons-key' }
   | { type: 'timeline'; origin: string; target: { table: string; sysId: string }; language?: string; tabId?: number }
   | { type: 'scan-conflicts'; origin: string; table: string }
   | { type: 'batch'; origin: string; table: string; field: string; sysIds: string[]; token?: string; language?: string; mode?: import('./prefs').PanelMode; tabId?: number }
@@ -44,6 +46,8 @@ export type Message =
   | { type: 'field-states'; origin: string; table: string; sysId: string; fields: { field: string; observed?: import('@trail/core').FieldObserved }[]; language?: string; tabId?: number }
   | { type: 'open-panel'; mode?: import('./prefs').PanelMode; /** Do popup: a aba da instância (o popup pode estar aberto como aba própria). */ tabId?: number }
   | { type: 'float-get' }
+  /** Zoom da aba (o arrasto do painel flutuante mede o ponteiro em pixels de tela, que o zoom não escala). */
+  | { type: 'zoom-get' }
   | { type: 'float-set'; open: boolean; min?: boolean }
   | { type: 'probe-auth'; origin: string }
   | { type: 'check-access'; origin: string; force?: boolean }

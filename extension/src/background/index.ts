@@ -929,6 +929,10 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
       case 'toggle-icons':
         toggleIcons();
         return true;
+      case 'icons-key': {
+        const all = await chrome.commands?.getAll?.().catch(() => undefined);
+        return { key: all?.find((c) => c.name === 'toggle-icons')?.shortcut ?? '' };
+      }
       case 'timeline':
         return recordTimeline(makeClient(msg.origin), msg.target, { language: await languageFor(msg.origin, await requestTab(msg, sender), msg.language) });
       case 'scan-conflicts':
@@ -983,6 +987,8 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
         const k = `float:${tabId}`;
         return { tabId, ...((await floatStore.get(k))[k] as { open?: boolean; min?: boolean } | undefined ?? {}) };
       }
+      case 'zoom-get':
+        return tabId === undefined ? undefined : { zoom: await chrome.tabs.getZoom(tabId).catch(() => 1) };
       case 'float-set': {
         if (tabId === undefined) return;
         await floatStore.set({ [`float:${tabId}`]: { open: msg.open, min: msg.min } });

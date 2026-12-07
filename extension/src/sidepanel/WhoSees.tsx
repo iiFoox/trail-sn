@@ -87,7 +87,10 @@ export function WhoSees({ table, sysId, field, display, origin, me, people }: { 
   const { list: found, busy } = useUserSuggest(origin, user, !!picked || !open);
   // Sem texto: as pessoas que aparecem neste registro (e as do demo).
   const recent: UserMatch[] = [...new Set([...(isDemo ? DEMO_PEOPLE : []), ...people])].map((u) => ({ sysId: u, userName: u }));
-  const list = user.trim().length >= 2 ? found : recent.filter((u) => !user || u.userName!.startsWith(user));
+  // A busca na instância começa em 3 letras; até lá valem as pessoas do registro. Com exatamente 2 letras a lista
+  // ficava vazia: nem as do registro, nem as da busca.
+  const typed = user.trim().toLowerCase();
+  const list = typed.length >= 3 ? found : recent.filter((u) => !typed || u.userName!.toLowerCase().startsWith(typed));
   const choose = (u: UserMatch) => { setPicked(u); setUser(personLabel(u)); setOpen(false); void run(u.sysId === u.userName ? u.userName : u.sysId); };
   const myself = me ?? (isDemo ? 'admin' : undefined);
   const name = res?.user?.name || res?.user?.userName || user;

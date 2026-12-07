@@ -7,6 +7,7 @@
  * A abertura é animada no CSS (`.fold2`), respeitando prefers-reduced-motion e a preferência de animações.
  */
 import type { ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
 
 /** Começa aberta? Nunca: tudo começa recolhido, com a contagem no cabeçalho. */
 export const startsOpen = (_count?: number) => false;
@@ -48,7 +49,19 @@ export function FoldStatic({ title, hint, cls = '', warn = false, id }: { title:
   );
 }
 
-/** "?" com a explicação no lugar do subtítulo: aparece ao passar o mouse, ao focar (teclado) ou ao tocar. */
+/**
+ * "?" com a explicação no lugar do subtítulo: aparece ao passar o mouse, ao focar (teclado) ou ao tocar.
+ * Antes era só o `title` do navegador, que não aparece com o foco do teclado nem no toque.
+ */
 export function Help({ text }: { text: string }) {
-  return <span class="help" role="img" tabIndex={0} title={text} aria-label={text}>?</span>;
+  const [open, setOpen] = useState(false);
+  return (
+    <span class="help-wrap" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+      <button type="button" class="help" aria-label={text} aria-expanded={open}
+        onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(true); }}
+        onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); setOpen(false); } }}>?</button>
+      {open && <span class="help-tip" role="tooltip">{text}</span>}
+    </span>
+  );
 }

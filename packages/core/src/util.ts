@@ -165,8 +165,11 @@ function or3(vals: Tri[]): Tri {
 
 /** Marca de termo que o motor não sabe ler (operador ou formato desconhecido). Torna a condição inteira não avaliável. */
 const UNKNOWN = Symbol('unknown');
+/** Termo de operador conhecido que o motor não calcula: vale "não sei", e só deixa a condição decidir quando dá falso. */
+const UNEVALUATED = Symbol('unevaluated');
+const KNOWN_UNEVALUATED = /^[a-z0-9_]+(?:\.[a-z0-9_]+)*(?:DYNAMIC|BETWEEN|NSAMEAS|SAMEAS|GT_OR_EQUALS_FIELD|LT_OR_EQUALS_FIELD|GT_FIELD|LT_FIELD|ANYTHING|EMPTYSTRING|NOTON|ON|RELATIVE[A-Z]{2}|DATEPART|MORETHAN|LESSTHAN|INSTANCEOF|ISNOTEMPTY|ISEMPTY|STARTSWITH|ENDSWITH|NOTLIKE|LIKE|NOT IN|IN|>=|<=|>|<|!=|=)/;
 
-function evalTerm(term: string, rec: Record<string, string>, skipField: string | undefined, changes: Changes | undefined): Tri | typeof UNKNOWN {
+function evalTerm(term: string, rec: Record<string, string>, skipField: string | undefined, changes: Changes | undefined): Tri | typeof UNKNOWN | typeof UNEVALUATED {
   if (/javascript:/.test(term)) return UNKNOWN;
   const c = term.match(/^([a-z0-9_]+)(VALCHANGES|CHANGESTO|CHANGESFROM)(.*)$/);
   if (c) {
@@ -179,7 +182,11 @@ function evalTerm(term: string, rec: Record<string, string>, skipField: string |
     return changes.old[f] === val;
   }
   const m = term.match(/^([a-z0-9_]+)(ISNOTEMPTY|ISEMPTY|STARTSWITH|ENDSWITH|NOTLIKE|LIKE|NOT IN|IN|!=|=)(.*)$/);
-  if (!m) return UNKNOWN;
+  // Operador conhecido da plataforma que o motor não calcula ("é (dinâmico)", comparações, datas), ou campo de outra
+  // tabela (a.b): é um termo só, de resultado desconhecido. Antes deixava a condição inteira sem resposta, e uma regra
+  // com `state=3^caller_idDYNAMIC…` não era descartada num registro com state=1. Só o falso passa a decidir: com um
+  // termo desses, a condição nunca sai verdadeira (continua "não sei", como antes).
+  if (!m) return KNOWN_UNEVALUATED.test(term) ? UNEVALUATED : UNKNOWN;
   const [, field, op, raw] = m as unknown as [string, string, string, string];
   if (field === skipField || !(field in rec)) return undefined;
   const v = rec[field] ?? '';
@@ -212,21 +219,25 @@ function evalTerm(term: string, rec: Record<string, string>, skipField: string |
 export function evalCondition(cond: string | undefined, rec: Record<string, string>, skipField?: string, changes?: Changes): boolean | undefined {
   if (!cond) return undefined;
   const blocks: Tri[] = [];
+  let unevaluated = false;
   for (const q of cond.split('^NQ')) {
     const groups: Tri[][] = [];
     for (const part of q.split('^')) {
       if (!part || part === 'EQ' || part.startsWith('ORDERBY')) continue;
       // Campos são minúsculos: "OR" maiúsculo no começo é sempre o OU da encoded query.
       const isOr = part.startsWith('OR') && groups.length > 0;
-      const r = evalTerm(isOr ? part.slice(2) : part, rec, skipField, changes);
-      if (r === UNKNOWN) return undefined;
+      const r0 = evalTerm(isOr ? part.slice(2) : part, rec, skipField, changes);
+      if (r0 === UNKNOWN) return undefined;
+      if (r0 === UNEVALUATED) unevaluated = true;
+      const r: Tri = r0 === UNEVALUATED ? undefined : r0;
       if (isOr) groups[groups.length - 1]!.push(r);
       else groups.push([r]);
     }
     if (groups.length) blocks.push(and3(groups.map(or3)));
   }
   if (!blocks.length) return undefined;
-  return or3(blocks);
+  const out = or3(blocks);
+  return unevaluated && out === true ? undefined : out;
 }
 
 /** Campos citados numa encoded query (para buscar só o necessário do registro). */

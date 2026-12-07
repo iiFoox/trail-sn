@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import '../shared/ui.css';
-import { bootPage, getPrefs, applyMotion, applyTheme, savePrefs, type Prefs } from '../shared/prefs';
+import { bootPage, comboLabel, getPrefs, applyMotion, applyTheme, PREFS_KEY, savePrefs, type Prefs } from '../shared/prefs';
 import { t } from '../shared/i18n';
 import { Glyph, TrailMark } from '../shared/icons';
 import { connectableOrigin, listInstances, type InstanceSettings } from '../shared/instances';
@@ -19,6 +19,16 @@ function Seg<K extends keyof Prefs>({ k, value, options, onPick }: { k: K; value
 function Options() {
   const [list, setList] = useState<InstanceSettings[]>([]);
   const [prefs, setPrefs] = useState<Prefs>(getPrefs());
+  // Preferência trocada no painel ou no popup com esta página aberta: os botões daqui acompanham.
+  useEffect(() => {
+    const on = (e: StorageEvent) => { if (e.key === PREFS_KEY) setPrefs(getPrefs()); };
+    addEventListener('storage', on);
+    return () => removeEventListener('storage', on);
+  }, []);
+  // O atalho dos ícones é o que o navegador tem hoje (a pessoa pode ter trocado); sem atalho atribuído, vale o da página.
+  const [iconsKey, setIconsKey] = useState('Alt+Shift+T');
+  useEffect(() => { if (!isDemo) void chrome.commands?.getAll().then((c) => { const k = c.find((x) => x.name === 'toggle-icons')?.shortcut; if (k) setIconsKey(k); }).catch(() => undefined); }, []);
+  const [cleared, setCleared] = useState<string>();
   const pick = <K extends keyof Prefs>(k: K, v: Prefs[K]) => {
     const next = { ...prefs, [k]: v };
     setPrefs(next);
@@ -53,11 +63,11 @@ function Options() {
           <div class="pref-row"><b>{s.theme}</b><Seg k="theme" value={prefs.theme} onPick={pick} options={[['dark', s.themeDark], ['light', s.themeLight], ['system', s.themeSystem]]} /></div>
           <div class="pref-row"><b>{s.language}</b><Seg k="lang" value={prefs.lang} onPick={pick} options={[['pt', 'Português'], ['en', 'English']]} /></div>
           <div class="pref-row"><b>{s.panelMode}</b><div><Seg k="panelMode" value={prefs.panelMode} onPick={pick} options={[['float', s.panelFloat], ['side', s.panelSide], ['window', s.panelWindow]]} /><div class="muted small" style="margin-top:6px">{s.panelModeHint}</div></div></div>
-          <div class="pref-row"><b>{s.showIcons}</b><div><Seg k="showIcons" value={prefs.showIcons} onPick={pick} options={[[true, s.iconsOn], [false, s.iconsOff]]} /><div class="muted small" style="margin-top:6px">{s.shortcut}: <kbd>Alt+Shift+T</kbd> · {s.shortcutHint}</div><div class="muted small" style="margin-top:4px">{s.keysHint}</div></div></div>
+          <div class="pref-row"><b>{s.showIcons}</b><div><Seg k="showIcons" value={prefs.showIcons} onPick={pick} options={[[true, s.iconsOn], [false, s.iconsOff]]} /><div class="muted small" style="margin-top:6px">{s.shortcut}: <kbd>{iconsKey}</kbd> · {s.shortcutHint}</div><div class="muted small" style="margin-top:4px">{s.keysHint}</div></div></div>
           <div class="pref-row"><b>{s.showBubble}</b><Seg k="showBubble" value={prefs.showBubble} onPick={pick} options={[[true, s.iconsOn], [false, s.iconsOff]]} /></div>
           {/* Animações e o atalho do painel só existiam na folha de Configurações do painel, e "Todas as opções" trazia para cá. */}
           <div class="pref-row"><b>{s.stMotion}</b><div><Seg k="motion" value={prefs.motion} onPick={pick} options={[[true, s.motionOn], [false, s.motionOff]]} /><div class="muted small" style="margin-top:6px">{s.stMotionHint}</div></div></div>
-          <div class="pref-row"><b>{s.panelKeyRow}</b><div><kbd>{prefs.panelKey || s.stKeyNone}</kbd><div class="muted small" style="margin-top:6px">{s.panelKeyWhere}</div></div></div>
+          <div class="pref-row"><b>{s.panelKeyRow}</b><div><kbd>{prefs.panelKey ? comboLabel(prefs.panelKey) : s.stKeyNone}</kbd><div class="muted small" style="margin-top:6px">{s.panelKeyWhere}</div></div></div>
           <div class="pref-row"><b>{s.advancedMode}</b><div><Seg k="advanced" value={prefs.advanced} onPick={pick} options={[[false, s.advancedOff], [true, s.advancedOn]]} /><div class="muted small" style="margin-top:6px">{s.advancedModeHint}</div></div></div>
         </div>
         <h2>{s.instancesTitle}</h2>
@@ -74,7 +84,7 @@ function Options() {
                 </div>
                 {/* O pedido de permissão sai direto do clique (gesto do usuário), antes de qualquer await. */}
                 {granted[i.origin] === false && <button class="btn sm primary" onClick={() => void chrome.permissions.request({ origins: [`${i.origin}/*`] }).then(async (ok) => { if (ok) await send({ type: 'activate', origin: i.origin }); refresh(); }, () => refresh())}>{Glyph.plug} {s.instReconnect}</button>}
-                <button class="btn sm" onClick={() => send({ type: 'clear-cache', origin: i.origin })}>{Glyph.refresh} {s.clearCache}</button>
+                <button class="btn sm" onClick={() => void send({ type: 'clear-cache', origin: i.origin }).then(() => { setCleared(i.origin); setTimeout(() => setCleared((c) => (c === i.origin ? undefined : c)), 2500); }, () => undefined)}>{Glyph.refresh} <span role="status">{cleared === i.origin ? s.cacheCleared : s.clearCache}</span></button>
                 <button class="btn sm" onClick={async () => { await send({ type: 'deactivate', origin: i.origin }); await chrome.permissions.remove({ origins: [`${i.origin}/*`] }).catch(() => undefined); refresh(); }}>{s.deactivate}</button>
               </li>
             ))}
@@ -125,8 +135,10 @@ function Diagnostics({ origins }: { origins: string[] }) {
   const [probe, setProbe] = useState<ProbeResult>();
   const [access, setAccess] = useState<AccessReport>();
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   // Só resposta válida entra: um { error } do worker quebrava a página ao desenhar (steps e states não existem nele).
-  const run = async <T,>(f: () => Promise<T>, set: (v: T) => void) => { setBusy(true); try { const v = await f(); if (v && typeof v === 'object' && !('error' in v)) set(v); } catch { /* fica como estava */ } finally { setBusy(false); } };
+  // O que não deu certo fica dito: antes o botão voltava ao normal e nada aparecia.
+  const run = async <T,>(f: () => Promise<T>, set: (v: T) => void) => { setBusy(true); setFailed(false); try { const v = await f(); if (v && typeof v === 'object' && !('error' in v)) set(v); else setFailed(true); } catch { setFailed(true); } finally { setBusy(false); } };
   return (
     <details class="card flat diag">
       <summary><h2 style="margin:0">{s.diagTitle}</h2><span class="muted small">{s.diagHint}</span></summary>
@@ -141,6 +153,7 @@ function Diagnostics({ origins }: { origins: string[] }) {
         <div><b>{s.checkAccess}</b><p class="muted small">{s.accessExplain}</p></div>
         <button class="btn sm" disabled={busy} onClick={() => run(() => send<AccessReport>({ type: 'check-access', origin, force: true }), setAccess)}>{Glyph.refresh} {s.run}</button>
       </div>
+      {failed && <div class="notice bad small" role="alert">{s.diagFail}</div>}
       {access?.states && <div><b>{s.accessLevel[access.level]}</b><div class="access-grid" style="margin-top:8px">{Object.entries(access.states).map(([k, v]) => <><code>{k}</code><span class={`state ${v}`}>{s.state[v] ?? v}</span></>)}</div></div>}
     </details>
   );

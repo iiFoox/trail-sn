@@ -32,7 +32,23 @@ export const sameTransaction: Signature = (ctx) => {
   // Gravações seguidas da pessoa, mas o checkpoint veio no mesmo segundo do anterior: uma regra after/async que grava
   // este campo também pode ter sido a autora. A URL não diz o método, e uma leitura pela API do registro logo depois
   // contava como segunda gravação; a pessoa saía confirmada acima da regra (Zurich 147f, BR after/async escopadas).
+  // Rajada em que cada gravação tem a própria transação da pessoa neste registro (60 chamadas de API seguidas): o
+  // checkpoint no mesmo segundo do anterior já está explicado. A regra que só cita o campo, sem nada que a ligue a este
+  // valor, não ganha os pontos de "gravou em seguida"; antes ela passava à frente de quem gravou.
+  const from = toMs(prevAt) - 1000, to = toMs(ctx.at) + 1000;
+  const saves = Object.values(ctx.checkpoints).filter((rows) => { const t = toMs(rows[0]?.sys_created_on ?? ''); return t >= from && t <= to; }).length;
+  const eachHasWrite = userWrites >= saves || (saves >= 4 && userWrites >= saves - 1);
   const chain = chainedUpdate(ctx).filter((e) => !e.facts.some((f) => RULED.has(f.kind)));
+  if (eachHasWrite) {
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const e = chain[i]!;
+      if (e.facts.some((f) => LINKED.has(f.kind))) continue;
+      // As BRs before já saem na lista de quem gravou pela API (userTransaction), com as mesmas provas.
+      if (e.type === 'br_before') { chain.splice(i, 1); continue; }
+      e.facts = e.facts.filter((f) => f.kind !== 'new_checkpoint_same_second');
+      e.gaps.push('cada gravação deste instante tem uma transação própria de quem gravou; nada liga esta regra a este valor');
+    }
+  }
   const out = userTransaction(ctx);
   if (!chain.length) return out;
   for (const e of out.filter((x) => x.type === 'user_action')) {
@@ -43,6 +59,8 @@ export const sameTransaction: Signature = (ctx) => {
 };
 
 const RULED = new Set(['condition_false', 'sets_other_value', 'reads_only', 'not_referenced']);
+/** Fatos que ligam uma regra a esta mudança além de citar o campo. */
+const LINKED = new Set(['sets_same_value', 'condition_true', 'reacts_to_change', 'trace_identifies_mechanism', 'trace_names_artifact']);
 
 /**
  * Gravação aninhada numa gravação de fundo (job, script action, evento): a gravação anterior foi no mesmo segundo,

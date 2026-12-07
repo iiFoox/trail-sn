@@ -2,7 +2,7 @@ import type { AccessReport } from '@trail/core';
 import { useEffect, useState } from 'preact/hooks';
 import { DEMO_ORIGIN } from '../shared/demoOrigin';
 import { fmt, t } from '../shared/i18n';
-import { applyTheme, getPrefs, loadPrefs, resolvedTheme, savePrefs } from '../shared/prefs';
+import { applyTheme, getPrefs, loadPrefs, onThemeApplied, resolvedTheme, savePrefs } from '../shared/prefs';
 import { Glyph, TrailMark } from '../shared/icons';
 import { isEnabled, looksLikeServiceNow } from '../shared/instances';
 import { send } from '../shared/messages';
@@ -20,6 +20,7 @@ export function App() {
   const [shortcut, setShortcut] = useState('Alt+Shift+T');
   const [err, setErr] = useState<string>();
   const [theme, setTheme] = useState(resolvedTheme(getPrefs().theme));
+  useEffect(() => onThemeApplied((t2) => setTheme(resolvedTheme(t2))), []);
   const flipTheme = () => { const next = theme === 'dark' ? 'light' : 'dark'; setTheme(next); applyTheme(next); if (!isDemo) void savePrefs({ theme: next }); };
 
   useEffect(() => {

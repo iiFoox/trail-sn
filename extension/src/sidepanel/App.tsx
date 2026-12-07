@@ -2,7 +2,7 @@ import type { AccessReport } from '@trail/core';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { demoBatch, demoRecord, demoState, describeLink } from '../shared/demo';
 import { fmt, t } from '../shared/i18n';
-import { applyTheme, comboFromEvent, getPrefs, normalize, PREFS_KEY, resolvedTheme, savePrefs, type Prefs } from '../shared/prefs';
+import { applyTheme, comboFromEvent, getPrefs, normalize, onThemeApplied, PREFS_KEY, resolvedTheme, savePrefs, type Prefs } from '../shared/prefs';
 import { EmptyIllustration, Glyph, TrailMark } from '../shared/icons';
 import { Loading } from './Loading';
 import { Settings } from './Settings';
@@ -43,6 +43,8 @@ async function currentTab(): Promise<chrome.tabs.Tab | undefined> {
 
 function ThemeToggle() {
   const [theme, setTheme] = useState(resolvedTheme(getPrefs().theme));
+  // Tema trocado nas Configurações (ou em outra página da extensão): o ícone daqui acompanha.
+  useEffect(() => onThemeApplied((t2) => setTheme(resolvedTheme(t2))), []);
   const flip = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
     setTheme(next); applyTheme(next);

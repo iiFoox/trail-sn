@@ -148,7 +148,7 @@ function Save({ i, sv, origin, sysId, onField, pick, onPick, found = false }: { 
       </summary>
       <ul class="fl">
         {fields.map((f) => (
-          <li><div class="fbtn" role="button" tabIndex={0} onClick={() => onField(f.field)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onField(f.field); } }} title={P.tlInvestigate}>
+          <li><div class="fbtn" role="button" tabIndex={0} onClick={() => onField(f.field)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onField(f.field); } }} title={P.tlInvestigate}>
             <b>{f.label}</b>
             <span class="v"><Val cls="o" raw={f.oldValue} text={short(f.oldDisplay, P.tlEmptyValue)} refTable={f.ref} origin={origin} empty={P.tlEmptyValue} /> → <Val cls="n" raw={f.newValue} text={short(f.newDisplay, P.tlEmptyValue)} refTable={f.ref} origin={origin} empty={P.tlEmptyValue} /></span>
             <span class="go">{Glyph.chevron}</span>

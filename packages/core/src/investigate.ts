@@ -358,9 +358,17 @@ export async function investigate(
   // quem desempata é o checkpoint. Sem isso a ordem vinha ao acaso e a mudança da regra podia aparecer como a da pessoa.
   const ownAudit = audit.filter((a) => a.fieldname === target.field)
     .sort((a, b) => toMs(a.sys_created_on ?? '') - toMs(b.sys_created_on ?? '') || Number(a.record_checkpoint ?? 0) - Number(b.record_checkpoint ?? 0));
-  const allFieldChanges = ownAudit.filter((a, i) => !ownAudit.slice(0, i).some((p) =>
-    p.oldvalue === a.oldvalue && p.newvalue === a.newvalue && Number(p.record_checkpoint) < Number(a.record_checkpoint)
-    && Math.abs(toMs(a.sys_created_on ?? '') - toMs(p.sys_created_on ?? '')) <= 2000));
+  // A cópia vem logo depois da original, sem outra mudança do campo no meio. Vai e volta rápido (uma integração
+  // gravando 1→2, 2→1, 1→2 em menos de 2 s) não é cópia: antes a terceira gravação era descartada como repetição da
+  // primeira, e de 60 gravações seguidas sobravam 2, com a segunda aparecendo como a mais recente.
+  const allFieldChanges = ownAudit.filter((a, i) => {
+    for (let j = i - 1; j >= 0; j--) {
+      const p = ownAudit[j]!;
+      if (p.oldvalue !== a.oldvalue || p.newvalue !== a.newvalue) return true;
+      if (Number(p.record_checkpoint) < Number(a.record_checkpoint) && Math.abs(toMs(a.sys_created_on ?? '') - toMs(p.sys_created_on ?? '')) <= 2000) return false;
+    }
+    return true;
+  });
   // Só as mais recentes são analisadas (cada uma custa consultas); as mais antigas ficam contadas para o painel avisar.
   const fieldChanges = allFieldChanges.slice(-opts.maxChanges).reverse();
   const olderChanges = allFieldChanges.length - fieldChanges.length;

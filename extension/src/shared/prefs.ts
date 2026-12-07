@@ -113,10 +113,27 @@ export function comboFromEvent(e: KeyboardEvent): string | null {
   return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta', key].filter(Boolean).join('+');
 }
 
+/** O atalho como está escrito no teclado da pessoa: no Mac, Alt é Option e Meta é Cmd; fora dele, Meta é a tecla Win. */
+export function comboLabel(combo: string): string {
+  let mac = false;
+  try { mac = /mac/i.test((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? ''); } catch { /* sem navigator */ }
+  return combo.split('+').map((k) => (k === 'Alt' && mac ? 'Option' : k === 'Meta' ? (mac ? 'Cmd' : 'Win') : k)).join('+');
+}
+
 export function applyTheme(t: Theme = getPrefs().theme): void {
   const r = resolvedTheme(t);
   document.documentElement.dataset.theme = r;
   document.documentElement.style.colorScheme = r;
+  // O botão de tema do cabeçalho e a folha de Configurações mostram a mesma escolha: quem trocar avisa o outro.
+  try { dispatchEvent(new CustomEvent(THEME_EVENT, { detail: t })); } catch { /* fora do navegador */ }
+}
+
+const THEME_EVENT = 'trail-theme';
+/** Avisa quando o tema é aplicado nesta página (por aqui, pelas Configurações ou por outra página da extensão). */
+export function onThemeApplied(cb: (t: Theme) => void): () => void {
+  const on = (e: Event) => cb((e as CustomEvent<Theme>).detail);
+  addEventListener(THEME_EVENT, on);
+  return () => removeEventListener(THEME_EVENT, on);
 }
 
 /** Aplica o tema já no carregamento e acompanha mudanças feitas em outra página da extensão. */

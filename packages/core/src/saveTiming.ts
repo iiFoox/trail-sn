@@ -25,7 +25,7 @@ import { evalExpr, type Env } from './scriptEval';
 import { shared, type SharedClient } from './sharedClient';
 import type { AccessState, Row } from './types';
 import type { QueryRequest, QueryResult } from './client/RestClient';
-import { evalCondition, inList, isFormSubmitFor, isRecordWrite, isWorkspaceAction, mergeWindows, shift, toMs, validDate, walkHierarchy, withTimeout } from './util';
+import { evalCondition, globalRules, inList, isFormSubmitFor, isRecordWrite, isWorkspaceAction, mergeWindows, shift, toMs, validDate, walkHierarchy, withGlobalRules, withTimeout } from './util';
 
 // ---------------------------------------------------------------- campos de tempo
 
@@ -460,8 +460,11 @@ export async function saveTiming(
   // ---------- regras cujas condições valem para esta gravação ----------
   function rulesP(): Promise<Row[]> {
     // No limite da consulta, as regras que passaram dele não entram no "o que rodou": a fonte fica como incompleta.
-    return q('sys_script', `collectionIN${tables.join(',')}^active=true`, ['sys_id', 'name', 'when', 'order', 'collection', 'filter_condition', 'condition', 'action_insert', 'action_update'], RULES_LIMIT)
-      .then((rows) => { if (rows.length >= RULES_LIMIT) sc.mark('sys_script', 'timeout'); return rows; });
+    // As regras da pseudo-tabela `global` rodam em toda tabela: entram junto (consulta opcional, como nas outras telas).
+    const fields = ['sys_id', 'name', 'when', 'order', 'collection', 'filter_condition', 'condition', 'action_insert', 'action_update'];
+    const globals = globalRules(sc, fields);
+    return q('sys_script', `collectionIN${tables.join(',')}^active=true`, fields, RULES_LIMIT)
+      .then(async (rows) => { if (rows.length >= RULES_LIMIT) sc.mark('sys_script', 'timeout'); return withGlobalRules(rows, await globals); });
   }
   async function ranFromConditions(): Promise<RanItem[]> {
     const brs = await rulesP();

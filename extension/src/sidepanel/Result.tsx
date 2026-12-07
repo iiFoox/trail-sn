@@ -131,6 +131,11 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
     ro.observe(box);
     return () => ro.disconnect();
   }, [tab, advanced]);
+  // Só a aba ativa entra na ordem do Tab; as setas trocam de aba e o foco vai junto quando já estava na barra.
+  useEffect(() => {
+    const box = tabsRef.current;
+    if (box && document.activeElement && box.contains(document.activeElement)) box.querySelector<HTMLElement>('button[aria-selected="true"]')?.focus();
+  }, [tab]);
   // Abas já visitadas que continuam montadas (ver KEEP); outro registro ou outro campo começa do zero.
   const [kept, setKept] = useState<Set<Tab>>(new Set());
   useEffect(() => { setKept(new Set()); }, [r.target.sysId, r.target.field]);
@@ -246,7 +251,7 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
         <div class={`seg-tabs ${advanced ? 't7' : ''} ${moreTabs ? 'more' : ''}`} role="tablist" ref={tabsRef} style={`--ix:${ind.x}px;--iw:${ind.w}px`}>
           <span class="ind" aria-hidden="true" />
           {([['answer', P.tabAnswer, 0], ['trace', P.tabTrace, c.trace?.length ?? 0], ['proof', P.tabProof, c.evidence[0]?.facts.length ?? 0], ['history', P.tabHistory, r.changes.length + (r.unaudited ? 1 : 0)], ['flows', P.tabFlows, 0], ['versions', P.vrTab, 0], ...(advanced ? [['advanced', P.adv.tab, 0]] : [])] as [Tab, string, number][]).map(([k, label, n]) => (
-            <button role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>
+            <button role="tab" id={`tab-${k}`} aria-controls={`pane-${k}`} aria-selected={tab === k} tabIndex={tab === k ? 0 : -1} onClick={() => setTab(k)}>
               {label}{k !== 'answer' && n > 0 && <i>{n}</i>}{k === 'proof' && (denied.length > 0 || r.unaudited || expired) && <span class="wdot" role="img" aria-label={s.gapsTitle} title={s.gapsTitle} />}
             </button>
           ))}
@@ -254,7 +259,7 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
       )}
 
       {!c && <History r={r} origin={origin} sel={-1} onPick={() => undefined} />}
-      {!KEEP.has(tab) && <div class="tabpane" role="tabpanel" key={`${tab}-${sel}-${r.target.field}`}>
+      {!KEEP.has(tab) && <div class="tabpane" role="tabpanel" id={`pane-${tab}`} aria-labelledby={`tab-${tab}`} key={`${tab}-${sel}-${r.target.field}`}>
       {c && tab === 'answer' && <Answer r={r} c={c} origin={origin} field={field} denied={denied} expired={expired} goProof={() => setTab('proof')} copy={copy} toastFn={toast} />}
       {c && tab === 'trace' && <Trace r={r} c={c} origin={origin} field={field} denied={denied} expired={expired} />}
       {c && tab === 'proof' && <Proof r={r} c={c} origin={origin} field={field} denied={denied} expired={expired} access={access} copy={copy} />}
@@ -273,9 +278,9 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
       </div>}
       {/* Flows, Versões e Avançado buscam dados e guardam o que a pessoa fez (simulação, comparação, quem enxerga): ficam
           montados depois da primeira visita, só escondidos. Antes, trocar de aba desmontava tudo e o trabalho se perdia. */}
-      {c && (kept.has('flows') || tab === 'flows') && <div class={tab === 'flows' ? 'tabpane' : 'tabkeep'} role="tabpanel" hidden={tab !== 'flows'}><FlowsTab target={r.target} origin={origin} field={r.target.field} /></div>}
-      {c && (kept.has('versions') || tab === 'versions') && <div class={tab === 'versions' ? 'tabpane' : 'tabkeep'} role="tabpanel" hidden={tab !== 'versions'}><VersionsTab target={r.target} origin={origin} title={r.target.display ?? r.target.table} /></div>}
-      {c && advanced && (kept.has('advanced') || tab === 'advanced') && <div class={tab === 'advanced' ? 'tabpane' : 'tabkeep'} role="tabpanel" hidden={tab !== 'advanced'} key={`adv-${sel}`}><AdvancedTab r={r} c={c} origin={origin} field={field} {...(me ? { me } : {})} /></div>}
+      {c && (kept.has('flows') || tab === 'flows') && <div class={tab === 'flows' ? 'tabpane' : 'tabkeep'} role="tabpanel" id="pane-flows" aria-labelledby="tab-flows" hidden={tab !== 'flows'}><FlowsTab target={r.target} origin={origin} field={r.target.field} /></div>}
+      {c && (kept.has('versions') || tab === 'versions') && <div class={tab === 'versions' ? 'tabpane' : 'tabkeep'} role="tabpanel" id="pane-versions" aria-labelledby="tab-versions" hidden={tab !== 'versions'}><VersionsTab target={r.target} origin={origin} title={r.target.display ?? r.target.table} /></div>}
+      {c && advanced && (kept.has('advanced') || tab === 'advanced') && <div class={tab === 'advanced' ? 'tabpane' : 'tabkeep'} role="tabpanel" id="pane-advanced" aria-labelledby="tab-advanced" hidden={tab !== 'advanced'} key={`adv-${sel}`}><AdvancedTab r={r} c={c} origin={origin} field={field} {...(me ? { me } : {})} /></div>}
       <div class="footer">
         <span>{fmt(s.timing, { calls: r.timing.calls, ms: r.timing.totalMs })}</span>
         <button class="btn ghost sm" title={s.reloadHint} onClick={() => { void send({ type: 'clear-cache', origin }).then(() => { toast(s.reloaded); onField(r.target.field); }); }}>{Glyph.refresh} {s.reloadMeta}</button>
@@ -484,8 +489,24 @@ function Proof({ r, c, origin, field, denied, expired, access, copy }: { r: Inve
   const [top, ...others] = c.evidence;
   const host = origin.replace(/^https?:\/\//, '');
   const missingCount = (denied.length ? 1 : 0) + (r.unaudited ? 1 : 0) + (expired ? 1 : 0);
-  const entries = Object.entries(r.access).sort();
-  const accRows = [...entries, ...(access ? Object.entries(access.states).filter(([k]) => !(k in r.access)).sort() : [])];
+  // "Verificar acesso de novo" não mostrava nada: o relatório novo ia para o armazenamento e a tela ficava igual.
+  const [fresh, setFresh] = useState<AccessReport>();
+  const [checking, setChecking] = useState<'run' | 'same' | 'changed' | 'fail'>();
+  useEffect(() => { setFresh(undefined); setChecking(undefined); }, [r]);
+  const recheck = async () => {
+    setChecking('run');
+    const rep = await send<AccessReport>({ type: 'check-access', origin }).catch(() => undefined);
+    if (!rep || typeof (rep as { level?: unknown }).level !== 'string' || !rep.states) { setChecking('fail'); return; }
+    setFresh(rep);
+    // Mudou de verdade: uma fonte passou de negada para lida, ou o contrário. "Vazia" numa análise e "lida" na sondagem
+    // é o mesmo acesso, e fonte lenta não é mudança de acesso.
+    const blocked = (v?: string) => v === 'denied' || v === 'no_filter', readable = (v?: string) => v === 'ok' || v === 'empty';
+    const states = rep.states as Record<string, string | undefined>;
+    setChecking(Object.entries(r.access).some(([k, v]) => (blocked(v) && readable(states[k])) || (readable(v) && blocked(states[k]))) ? 'changed' : 'same');
+  };
+  const now = fresh ?? access;
+  const entries = Object.entries(fresh ? { ...r.access, ...Object.fromEntries(Object.entries(fresh.states).filter(([k]) => k in r.access)) } : r.access).sort();
+  const accRows = [...entries, ...(now ? Object.entries(now.states).filter(([k]) => !(k in r.access)).sort() : [])];
   const best = top ? [...top.facts].sort((a, b) => b.points - a.points)[0] : undefined;
   const missingHint = [
     denied.length ? plural(P.warnDenied, denied.length) : '',
@@ -524,7 +545,10 @@ function Proof({ r, c, origin, field, denied, expired, access, copy }: { r: Inve
             <div><code>{k}</code><span class={`state ${v}`}>{s.state[v] ?? v}</span></div>
           ))}
         </div>
-        <div class="pad"><button class="btn sm" onClick={() => send({ type: 'check-access', origin })}>{Glyph.shield} {P.recheck}</button></div>
+        <div class="pad">
+          <button class="btn sm" disabled={checking === 'run'} onClick={() => void recheck()}>{Glyph.shield} {P.recheck}</button>
+          {checking && <div class="muted small" role="status" style="margin-top:6px">{checking === 'run' ? s.checking : checking === 'same' ? s.recheckSame : checking === 'changed' ? s.recheckChanged : s.accessUnknown}</div>}
+        </div>
       </Fold>
     </div>
   );
@@ -741,7 +765,7 @@ function History({ r, origin, sel, onPick, open, onOpen, onTrace }: { r: Investi
                 </div>
                 <span class="g src">{P.txForm}</span></div>
             ) : (
-              <div class={`h tx ${onTrace ? 'go' : ''}`} style={`--i:${-100 - i}`} {...(onTrace ? { role: 'button', tabIndex: 0, title: P.txOpenTrace, onClick: onTrace, onKeyDown: (ev: KeyboardEvent) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onTrace(); } } } : {})}>
+              <div class={`h tx ${onTrace ? 'go' : ''}`} style={`--i:${-100 - i}`} {...(onTrace ? { role: 'button', tabIndex: 0, title: P.txOpenTrace, onClick: onTrace, onKeyDown: (ev: KeyboardEvent) => { if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); onTrace(); } } } : {})}>
                 <div class="dt">{p.date}<small>{p.time}</small></div>
                 <div class="c">
                   {e.sysId
@@ -762,7 +786,7 @@ function History({ r, origin, sel, onPick, open, onOpen, onTrace }: { r: Investi
           const top = c.evidence[0];
           const expired = c.notes.some((n) => n.startsWith('traces_expired'));
           return (
-            <div class={`h ${i === sel ? 'on' : ''}`} role="button" tabIndex={0} aria-pressed={i === sel} style={`--i:${i}`} onClick={() => onPick(i)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(i); } }}>
+            <div class={`h ${i === sel ? 'on' : ''}`} role="button" tabIndex={0} aria-pressed={i === sel} style={`--i:${i}`} onClick={() => onPick(i)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onPick(i); } }}>
               <div class="dt">{p.date}<small>{p.time}</small></div>
               <div class="c">{c.oldValue || c.checkpoint > 1 ? <><Val raw={c.oldValue} text={valueLabel(r, c.oldValue)} refTable={r.refTable} origin={origin} empty={P.empty} /> → <b><Val raw={c.newValue} text={valueLabel(r, c.newValue)} refTable={r.refTable} origin={origin} empty={P.empty} /></b></> : <>{P.createdAs} <b><Val raw={c.newValue} text={valueLabel(r, c.newValue)} refTable={r.refTable} origin={origin} empty={P.empty} /></b></>}
                 <small>{top ? `${top.type === 'user_action' ? top.artifact.name : P.kind[top.type].split(' · ')[0]}` : expired ? P.warnExpired : c.user}</small></div>

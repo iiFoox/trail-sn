@@ -43,5 +43,7 @@ idempotentes (rodar de novo não duplica).
 
 ## Resultado de referência (07/12/2026, PDI nova, admin)
 
-30 de 31 casos, igual no motor da 1.4.8 e no da 1.4.9. O que falha nos dois é `F1-MANY` (60 gravações seguidas pela
-API no mesmo campo): a regra nativa "task reopener" sai à frente da pessoa. Mediana de 3,7 s e 29 chamadas por caso.
+30 de 31 casos. No motor da 1.4.8 e no primeiro da 1.4.9 o que falhava era `F1-MANY` (60 gravações seguidas pela API no
+mesmo campo): só 2 das 60 mudanças apareciam e a regra nativa "task reopener" saía à frente da pessoa. Com a correção de
+07/12 (ver `docs/DIARIO.md`) as 60 aparecem e a resposta é a pessoa que gravou; o caso continua contando como falha só
+pelo limite de 3 s (3,9 s nesta PDI, em que a mediana de todos os casos é 3,8 s e 29 chamadas).

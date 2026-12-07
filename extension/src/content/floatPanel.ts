@@ -479,6 +479,7 @@ export function openFloat(tabId: number, opts: { theme?: 'dark' | 'light'; minim
   document.documentElement.appendChild(host);
   const pane = root.querySelector<HTMLElement>('.pane')!;
   st = { host, root, pane, tabId, dock: 'right', w: W, ready: false, src, theme };
+  refreshZoom();
   // Onde a pessoa deixou da última vez; sem nada guardado (ou ainda lendo), o padrão: encostado na direita.
   if (geom) applyGeom(st, geom); else { place(st); loadGeom(); }
   save(true);
@@ -547,15 +548,22 @@ export function showFloat(tabId: number, theme?: 'dark' | 'light'): void {
 // por postMessage. Assim o arrasto não depende de camada por cima da página e nunca fica "preso" se o botão soltar rápido.
 interface Drag { sx: number; sy: number; left: number; top: number; moved: boolean }
 let drag: Drag | null = null;
+// O iframe manda o ponteiro em pixels de tela, que o zoom da página não escala: com a página em 150%, o painel andava
+// mais que o ponteiro e escapava da mão. O zoom da aba vem do worker (ao abrir e a cada arrasto).
+let zoom = 1;
+function refreshZoom(): void {
+  try { void chrome.runtime.sendMessage({ type: 'zoom-get' }).then((r: { zoom?: number } | undefined) => { if (typeof r?.zoom === 'number' && r.zoom > 0.2 && r.zoom < 6) zoom = r.zoom; }).catch(() => undefined); } catch { /* contexto encerrado */ }
+}
 const vw = () => document.documentElement.clientWidth || innerWidth;
 
 function dragStart(s: State, sx: number, sy: number): void {
   const r = s.pane.getBoundingClientRect();
   drag = { sx, sy, left: r.left, top: r.top, moved: false };
+  refreshZoom();
 }
 function dragMove(s: State, x: number, y: number, px: number): void {
   if (!drag) return;
-  const dx = x - drag.sx, dy = y - drag.sy;
+  const dx = (x - drag.sx) / zoom, dy = (y - drag.sy) / zoom;
   if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
   if (!drag.moved) {
     drag.moved = true;
