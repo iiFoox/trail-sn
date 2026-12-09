@@ -25,7 +25,7 @@
     <svg viewBox="0 0 128 128" aria-hidden="true"><rect width="128" height="128" rx="64" fill="#032d42"/><circle cx="64" cy="64" r="38" fill="none" stroke="#244f63" stroke-width="12"/><path d="M64 26a38 38 0 1 1-36.4 27" fill="none" stroke="#62d84e" stroke-width="12" stroke-linecap="round"/><path d="M18 40l10 15 15-9" fill="none" stroke="#62d84e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><path d="M64 44v22l14 9" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
     Trail
   </a>
-  <div class="lk"><a href="#passos" data-i18n="nav_practice">Na prática</a><a href="#metodo" data-i18n="nav_method">Método</a><a href="#tipos" data-i18n="nav_detects">Detecta</a><a href="#numeros" data-i18n="nav_proofs">Provas</a><a href="#faq" data-i18n="nav_faq">Perguntas</a></div>
+  <div class="lk"><a href="#passos" data-i18n="nav_practice">Na prática</a><a href="#numeros" data-i18n="nav_proofs">Provas</a><a href="#faq" data-i18n="nav_faq">Perguntas</a></div>
   <div class="lang-switch" role="group" aria-label="Idioma / Language"><button type="button" class="lang-btn on" data-lang="pt" aria-pressed="true">PT</button><button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button></div>
   <a class="btn sm" href="#passos" data-i18n="nav_try">Experimentar</a>
 </nav>
@@ -37,7 +37,7 @@
     <span class="kicker"><i></i><span class="scramble" id="scramble" data-i18n="hero_scramble">// por que esse campo mudou?</span></span>
     <h1 data-i18n="hero_h1"><span class="w">O que</span> <span class="w">alterou</span> <span class="w">este</span> <span class="w">campo,</span> <span class="w"><em>quando</em></span> <span class="w"><em>e por</em></span> <span class="w"><em>quê.</em></span></h1>
     <p class="lead" data-i18n="hero_lead">Um ícone ao lado de cada campo. Clique e o Trail cruza auditoria, transações, eventos e flows da sua própria sessão. Volta com a causa, os fatos e o link.</p>
-    <div class="cta"><a class="btn" href="#passos" data-i18n="hero_cta_see"><span class="shine"></span>Ver funcionando</a><a class="btn ghost" href="#metodo" data-i18n="hero_cta_method">Ver o método</a></div>
+    <div class="cta"><a class="btn" href="#passos" data-i18n="hero_cta_see"><span class="shine"></span>Ver funcionando</a><a class="btn ghost" href="#acesso" data-i18n="hero_cta_method">Funciona sem admin</a></div>
     <p class="hint" data-i18n="hero_hint"><kbd>?</kbd> Experimente: clique no ícone de qualquer campo do formulário.</p>
   </div>
 
@@ -100,50 +100,6 @@
   </div>
 </div></section>
 
-<section id="metodo"><div class="wrap">
-  <div class="rv"><span class="eyebrow" data-i18n="metodo_eye">Método</span><h2 data-i18n="metodo_h2">Perícia, não adivinhação.</h2><p class="sub" data-i18n="metodo_sub"><span class="wide-only">Role para ver as três camadas. O painel à direita acompanha.</span></p></div>
-  <div class="method">
-    <div class="steps">
-      <div class="step on" data-i="0"><div class="n" data-i18n="mstep1_n">01 · AUDITORIA</div><h3 data-i18n="mstep1_h3">Cada mudança do campo, uma a uma</h3><p data-i18n="mstep1_p">A linha do tempo vem da auditoria: valor antigo, valor novo, quem gravou e em qual gravação. Sem acesso à auditoria, o Trail usa o histórico que você já vê no formulário. E avisa quando houve gravação que a auditoria não registrou.</p></div>
-      <div class="step" data-i="1"><div class="n" data-i18n="mstep2_n">02 · RASTROS</div><h3 data-i18n="mstep2_h3">Tudo que rodou de 3 s antes a 15 s depois</h3><p data-i18n="mstep2_p">Transações, eventos, flows e workflows daquele instante, lidos pela sua sessão. Fonte sem acesso vira lacuna avisada, nunca erro.</p></div>
-      <div class="step" data-i="2"><div class="n" data-i18n="mstep3_n">03 · PONTUAÇÃO</div><h3 data-i18n="mstep3_h3">Fatos que somam, grau que explica</h3><p data-i18n="mstep3_p">Cada prova soma pontos: o rastro que nomeia a regra vale 50, o código que cita o campo vale 20. A soma dá o grau. No painel, isso vira <b>certeza alta, média ou baixa</b>, com as provas escritas em frases.</p></div>
-    </div>
-    <div class="sticky"><div class="layers">
-      <div class="layer on" data-i="0">
-        <h4>sys_audit · INC0010001 · state</h4>
-        <div class="row hl"><div>2 → 6 <small>· 2026-10-18 01:37:02</small></div><small>admin · cp 3</small></div>
-        <div class="row"><div>1 → 2 <small>· 2026-10-17 14:02:11</small></div><small>ana.souza · cp 2</small></div>
-        <div class="row"><div>∅ → 1 <small>· 2026-07-02 09:15:40</small></div><small>system · cp 1</small></div>
-        <div class="row" style="border-style:dashed;color:#f0c75a"><div>sys_mod_count 14 &gt; 13 checkpoints</div><small data-i18n="layer1_unaudited">Sem auditoria</small></div>
-      </div>
-      <div class="layer" data-i="1">
-        <h4>janela 01:36:59 → 01:37:17 · 4 fontes em paralelo</h4>
-        <div class="wf">
-          <span>syslog_transaction</span><div class="bar" style="--w:92%"></div>
-          <span>sysevent</span><div class="bar" style="--w:48%"></div>
-          <span>sys_flow_context</span><div class="bar" style="--w:61%"></div>
-          <span>wf_context</span><div class="bar q" style="--w:30%"></div>
-          <span>sysauto_script</span><div class="bar" style="--w:55%"></div>
-          <span>sys_ui_action</span><div class="bar" style="--w:40%"></div>
-        </div>
-        <div class="row hl" style="margin-top:6px"><div>JOB: ASYNC: Resolve incidente por palavra-ch… <small>· system</small></div><small>01:37:02</small></div>
-        <div class="row"><div>form /incident.do?sys_uniqueValue=ad7b… <small>· admin</small></div><small>01:37:01</small></div>
-      </div>
-      <div class="layer" data-i="2">
-        <h4>pontuação · BR assíncrona</h4>
-        <div class="score">
-          <div class="f"><b>+50</b><span>O rastro nomeia o artefato: job ASYNC com o nome da regra</span></div>
-          <div class="f"><b>+20</b><span>O script referencia <code style="font:12px var(--mono)">state</code></span></div>
-          <div class="f"><b>+10</b><span>Business rule da tabela <code style="font:12px var(--mono)">incident</code></span></div>
-          <div class="f"><b style="color:#8c99a5">+0</b><span style="color:#8c99a5">Sem empate com outro candidato do mesmo tipo</span></div>
-        </div>
-        <div class="total"><span>Total</span><span class="bd">CONFIRMADO 80</span></div>
-      </div>
-    </div></div>
-  </div>
-</div></section>
-
-
 <section id="painel"><div class="wrap">
   <div class="rv"><span class="eyebrow" data-i18n="painel_eye">Dentro do painel</span><h2 data-i18n="painel_h2">A resposta primeiro. O resto, um clique abaixo.</h2><p class="sub" data-i18n="painel_sub">O painel troca sozinho entre os passos e as abas. Toque ou clique num passo para ir direto a ele. É a interface real, investigando o campo <code style="font:14px var(--mono);color:var(--aqua)">state</code>.</p></div>
   <div class="inside" id="inside-box">
@@ -163,26 +119,6 @@
   </div>
 </div></section>
 
-<section id="tipos"><div class="wrap">
-  <div class="rv"><span class="eyebrow" data-i18n="tipos_eye">O que detecta</span><h2 data-i18n="tipos_h2">Cada mecanismo deixa um sinal.</h2><p class="sub" data-i18n="tipos_sub">Os tipos de causa que o motor reconhece, pelo sinal que cada um deixa na instância. Toque ou clique para ver o sinal.</p></div>
-  <div class="mosaic" id="mosaic">
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2M5.6 18.4l2.2-2.2M16.2 7.8l2.2-2.2"/></svg><b data-i18n="tile1_b">BR assíncrona</b><span data-i18n="tile1_s">JOB: ASYNC: &lt;nome&gt;</span><div class="more" data-i18n="tile1_m">Roda como job logo após o salvamento e deixa transação com o nome exato da regra. Nomeia o artefato: +50.</div><em data-i18n="tile1_e">CERTEZA ALTA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h7M17 15l2 2 4-4"/></svg><b data-i18n="tile2_b">BR before</b><span data-i18n="tile2_s">Formulário ≠ gravado</span><div class="more" data-i18n="tile2_m">A transação do formulário traz o valor que o usuário enviou. Se o gravado é outro, o servidor alterou ao salvar.</div><em data-i18n="tile2_e">CERTEZA ALTA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg><b data-i18n="tile3_b">Script action</b><span data-i18n="tile3_s">Sysevent no mesmo segundo</span><div class="more" data-i18n="tile3_m">Evento do registro processado no mesmo segundo da mudança, com script action ativa para aquele evento.</div><em data-i18n="tile3_e">CERTEZA ALTA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M4 4l7 16 2-6 6-2L4 4z"/></svg><b data-i18n="tile4_b">UI action</b><span data-i18n="tile4_s">sys_action=&lt;sys_id ou nome&gt;</span><div class="more" data-i18n="tile4_m">O clique no botão deixa o sys_id ou o action_name da UI action na URL da transação. Resolve o botão e lê o script.</div><em data-i18n="tile4_e">CERTEZA ALTA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 7v5l3 2"/></svg><b data-i18n="tile5_b">Job agendado</b><span data-i18n="tile5_s">JOB: &lt;nome&gt; ou horário</span><div class="more" data-i18n="tile5_m">Com transação, nomeia o job. Sem transação, compara o horário programado e o "executar como" com a mudança.</div><em data-i18n="tile5_e">CERTEZA ALTA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M20 21a8 8 0 0 0-16 0M12 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/></svg><b data-i18n="tile6_b">Ação do usuário</b><span data-i18n="tile6_s">Formulário = gravado</span><div class="more" data-i18n="tile6_m">O formulário enviou exatamente o valor que ficou gravado. Foi a pessoa, não uma automação.</div><em data-i18n="tile6_e">CERTEZA ALTA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M8 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2M9 12h6"/></svg><b data-i18n="tile7_b">BR → script include</b><span data-i18n="tile7_s">Checkpoint no mesmo segundo</span><div class="more" data-i18n="tile7_m">Um novo checkpoint gravado no mesmo segundo do anterior, sem job nem evento: uma BR after ou um script include que ela chama.</div><em class="p" data-i18n="tile7_e">CERTEZA MÉDIA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 6h4v4H5zM15 14h4v4h-4zM9 8h3a3 3 0 0 1 3 3v3"/></svg><b data-i18n="tile8_b">Flow / workflow</b><span data-i18n="tile8_s">Contexto ativo no registro</span><div class="more" data-i18n="tile8_m">Contexto de flow ou workflow apontando para o registro, ativo no instante da mudança.</div><em class="p" data-i18n="tile8_e">CERTEZA MÉDIA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 5h16v14H4zM8 9l3 3-3 3M13 15h4"/></svg><b data-i18n="tile9_b">Script de fundo</b><span data-i18n="tile9_s">/sys.scripts.do na janela</span><div class="more" data-i18n="tile9_m">Transação de Scripts - Background do mesmo usuário na janela. O código não fica registrado, por isso é provável.</div><em class="p" data-i18n="tile9_e">CERTEZA MÉDIA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M17 21v-2a4 4 0 0 0-3-3.9M9 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/></svg><b data-i18n="tile10_b">Regra de atribuição</b><span data-i18n="tile10_s">sysrule_assignment</span><div class="more" data-i18n="tile10_m">Para assignment_group e assigned_to: o formulário enviou vazio, o servidor gravou o grupo da regra.</div><em class="p" data-i18n="tile10_e">CERTEZA MÉDIA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01"/></svg><b data-i18n="tile11_b">Alteração no servidor</b><span data-i18n="tile11_s">Sem BR before candidata</span><div class="more" data-i18n="tile11_m">O valor mudou ao salvar, mas nenhuma BR before cita o campo: data lookup, regra de atribuição ou outro mecanismo.</div><em class="p" data-i18n="tile11_e">CERTEZA MÉDIA</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z"/></svg><b data-i18n="tile12_b">Sem auditoria</b><span data-i18n="tile12_s">sys_mod_count &gt; checkpoints</span><div class="more" data-i18n="tile12_m">setWorkflow(false), importações e campos não auditados não deixam rastro em sys_audit. O Trail conta a diferença e procura pistas no horário.</div><em class="d" data-i18n="tile12_e">DETECTADO</em></div>
-    <div class="tile rv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M6 4v6a4 4 0 0 0 4 4h8M14 10l4 4-4 4"/></svg><b data-i18n="tile13_b">Regra de outro registro</b><span data-i18n="tile13_s">Pai salvo no mesmo segundo</span><div class="more" data-i18n="tile13_m">O registro mudou sem gravação própria, no instante em que outro (o pai, um problema) foi salvo. A regra desse outro abre esta tabela por GlideRecord e aponta para este registro pelo sys_id ou por um campo como parent_incident.</div><em data-i18n="tile13_e">CERTEZA ALTA COM VÍNCULO</em></div>
-  </div>
-</div></section>
-
-
 <section id="antes"><div class="wrap">
   <div class="rv"><span class="eyebrow" data-i18n="antes_eye">Antes e depois</span><h2 data-i18n="antes_h2">O que você faz hoje quando um campo muda sozinho.</h2><p class="sub" data-i18n="antes_sub">A rotina de quem já perseguiu uma business rule às 18h de uma sexta.</p></div>
   <div class="ba rv">
@@ -194,6 +130,7 @@
       <p data-i18n="antes_with_p" style="margin:14px 0 0;color:var(--fg2);font-size:14.5px">Funciona mesmo sem admin: usa o que o seu login já vê no formulário e mostra em palavras o que os seus papéis deixam o Trail ver, rastro expirado ou atualização sem auditoria.</p>
       <div class="clock" data-i18n="antes_with_clock">2,3 s<small>Mediana medida na PDI, cerca de 23 chamadas GET, sem cache</small></div></div>
   </div>
+  <p class="sub detects rv" data-i18n="antes_detects">O Trail reconhece regras automáticas (antes, depois e em segundo plano), flows, jobs agendados, eventos, botões, importações, gravações pela API e a ação da própria pessoa.</p>
 </div></section>
 
 <section id="numeros"><div class="wrap">
@@ -229,12 +166,6 @@
     <div class="shot"><div class="chrome"><i></i><i></i><i></i><span id="galurl">chrome-extension://…/sidepanel</span></div><div class="galbox"><iframe id="galimg" data-src="/demo/panel.html?theme=dark&float=1" title="Tela real da extensão" loading="lazy" width="400" height="620"></iframe></div></div>
     <div class="cap" id="galcap">Painel · tema escuro (padrão) · cabeçalho com configurações, painel lateral, tema e fechar</div>
   </div>
-  <div class="story">
-    <div class="frame rv"><div class="pic" style="--pos:0% 0%"><img src="img/frame-1.webp" width="840" height="510" alt="Campos do formulário UI16, incluindo Caller, Service e Configuration item com o ícone do Trail" loading="lazy"></div><div class="n" data-i18n="gal_story1_n">NOMES DO FORMULÁRIO</div><h3 data-i18n="gal_story1_h3">Ícone também em referências</h3><p data-i18n="gal_story1_p">Caller, Service e Assignment group têm o ícone. Rótulos vêm de <code>sys_documentation</code> por tabela e valores de referência viram links.</p></div>
-    <div class="frame rv"><div class="pic" style="--pos:100% 0%"><img src="img/frame-2.webp" width="863" height="510" alt="Coluna direita do formulário UI16 com o campo State ativo no Trail" loading="lazy"></div><div class="n" data-i18n="gal_story2_n">NO PRÓPRIO REGISTRO</div><h3 data-i18n="gal_story2_h3">Campo ativo em destaque</h3><p data-i18n="gal_story2_p">Clique em qualquer campo ou na bolinha-assistente para abrir ou atualizar o painel flutuante sem sair do formulário.</p></div>
-    <div class="frame rv"><div class="pic" style="--pos:50% 0%"><img src="img/panel-verdict.webp" width="630" height="660" alt="Veredito com certeza alta e frase pronta para o chamado" loading="lazy"></div><div class="n" data-i18n="gal_story3_n">LINGUAGEM DE GENTE</div><h3 data-i18n="gal_story3_h3">"Tudo que mudou" e o que roda</h3><p data-i18n="gal_story3_p">No cabeçalho, “Mudança 2 de 3” mostra os valores em sequência; clique em um para abrir a mudança. No registro inteiro, as mudanças são agrupadas por momento.</p></div>
-    <div class="frame rv"><div class="pic" style="--pos:50% 0%"><img src="img/options-dark.webp" width="1170" height="780" alt="Opções do Trail com escolha de abrir o painel na página, lateral ou janela separada" loading="lazy"></div><div class="n" data-i18n="gal_story4_n">ONDE ABRIR</div><h3 data-i18n="gal_story4_h3">Painel na página e bolinha</h3><p data-i18n="gal_story4_p">Bolinha dá boas-vindas uma vez por registro e mostra a dica ao passar o mouse; painel com configurações (animações, atalho, tema), fechar e sempre visível (Picture-in-Picture), bordas redimensionáveis e Esc.</p></div>
-  </div>
 </div></section>
 
 <section id="acesso"><div class="wrap">
@@ -248,15 +179,6 @@
   </div>
 </div></section>
 
-
-<section id="quem"><div class="wrap">
-  <div class="rv"><span class="eyebrow" data-i18n="who_eye">Para quem</span><h2 data-i18n="who_h2">Três pessoas, a mesma pergunta.</h2></div>
-  <div class="who">
-    <div class="rv"><h3 data-i18n="who_p1_h3">Dev ServiceNow</h3><q class="q" data-i18n="who_p1_q">Juro que não foi minha BR.</q><p data-i18n="who_p1_p">Prova em segundos qual artefato tocou o campo, com o <b>link direto para o script</b>. Serve pra debugar o que você escreveu e pra descobrir o que herdou de quem saiu.</p></div>
-    <div class="rv"><h3 data-i18n="who_p2_h3">Admin da plataforma</h3><q class="q" data-i18n="who_p2_q">Quem está mexendo em prioridade sem passar pelo processo?</q><p data-i18n="who_p2_p">Separa <b>ação de pessoa</b> de automação, detecta gravações sem auditoria e funciona sem instalar nada na instância e sem criar papel novo: cada pessoa vê a perícia segundo as ACLs do próprio login.</p></div>
-    <div class="rv"><h3 data-i18n="who_p3_h3">Suporte N2 / gestor de incidentes</h3><q class="q" data-i18n="who_p3_q">Por que esse chamado voltou pra fila?</q><p data-i18n="who_p3_p">Resposta em linguagem de gente, sem ser admin e sem abrir tabela de sistema: <b>quem mudou, quando e o que os seus papéis deixam ver</b>. Dá pra colar no chamado como justificativa.</p></div>
-  </div>
-</div></section>
 
 <section id="faq"><div class="wrap">
   <div class="rv"><span class="eyebrow" data-i18n="faq_eye">Perguntas</span><h2 data-i18n="faq_h2">O que todo mundo pergunta antes de instalar.</h2></div>
@@ -274,22 +196,13 @@
   </div>
 </div></section>
 
-<section id="roadmap"><div class="wrap">
-  <div class="rv"><span class="eyebrow" data-i18n="road_eye">Caminho</span><h2 data-i18n="road_h2">Onde está e para onde vai.</h2></div>
-  <div class="road rv">
-    <div class="done"><div class="n" data-i18n="road_p0_n">FASE 0 · FEITO</div><h3 data-i18n="road_p0_h3">Protótipo e prova</h3><ul><li data-i18n="road_p0_l1">Motor de perícia em TypeScript, 45 testes</li><li data-i18n="road_p0_l2">Modelo de pontuação com 16 tipos</li><li data-i18n="road_p0_l3">12 casos reais na PDI, 12 acertos</li></ul></div>
-    <div class="now"><div class="n" data-i18n="road_p1_n">FASE 1 · AGORA</div><h3 data-i18n="road_p1_h3">Extensão pronta pra uso</h3><ul><li data-i18n="road_p1_l1">✓ Funciona sem admin: usa o que o seu login já vê</li><li data-i18n="road_p1_l30">✓ Campos de outro registro (dot-walking, como solicitacao.number): o Trail segue a referência e investiga o registro apontado</li><li data-i18n="road_p1_l31">✓ Sem acesso à auditoria: lê o histórico guardado do registro (History) para campos fora do Activity Stream, sem nunca criar esse histórico</li><li data-i18n="road_p1_l32">✓ Sem acesso à auditoria e sem o histórico do campo: reconstrói as mudanças pelos envios de formulário do registro, só as que batem com o valor atual, e marca o que não dá para confirmar</li><li data-i18n="road_p1_l2">✓ Aba Flows: execuções no registro (com subflow recuado abaixo do flow pai) e flows configurados na tabela (gatilho em palavras, campos que gravam e link)</li><li data-i18n="road_p1_l3">✓ "O que roda neste registro" no fim do registro inteiro: mapa de regras na ordem de execução, flows, scripts e botões com 'rodou aqui'</li><li data-i18n="road_p1_l4">✓ Bolinha-assistente na página: fica onde você soltar em qualquer lugar da tela, lembra a posição, dá boas-vindas uma vez por registro e mostra o balão só com o mouse em cima</li><li data-i18n="road_p1_l5">✓ Painel flutuante com configurações dentro dele (animações, atalho, tema, idioma) e sempre visível (Picture-in-Picture), redimensionável por qualquer borda, setinha lateral, Esc e envio ao painel lateral do navegador</li><li data-i18n="road_p1_l6">✓ "Tudo que mudou" em grupos por momento ("admin salvou 4 campos"), com a trilha animada da lupa e etapas próprias ("Lendo a auditoria do registro…", "Separando os campos que mudaram…") no registro inteiro e no lote</li><li data-i18n="road_p1_l7">✓ Nomes e valores como no formulário: rótulo certo por tabela (sys_documentation), valor em vez de sys_id e link nas referências</li><li data-i18n="road_p1_l8">✓ Aba Versões com histórico de salvamentos e diferença linha a linha; comparação entre momentos na linha do tempo</li><li data-i18n="road_p1_l9">✓ Escuro por padrão, claro num clique; PT e EN</li><li data-i18n="road_p1_l10">✓ Bateria ampliada: atribuição, REST, data lookup, client script, encadeadas e vários campos por gravação</li><li data-i18n="road_p1_l11">✓ Histórico do registro inteiro, com filtros por pessoa, API e automação</li><li data-i18n="road_p1_l12">✓ Diferença linha a linha quando o campo é um script</li><li data-i18n="road_p1_l13">✓ Flow aponta o passo exato; importações pelo transform map</li><li data-i18n="road_p1_l14">✓ Exportar a análise em texto ou PDF</li><li data-i18n="road_p1_l15">✓ Lê o script: só lê × grava, condições, valor calculado e ordem das regras</li><li data-i18n="road_p1_l16">✓ Teste às cegas: 16 de 16</li><li data-i18n="road_p1_l17">✓ change_request, sc_req_item e tabelas customizadas</li><li data-i18n="road_p1_l18">✓ Alerta de regras em conflito no mesmo campo</li><li data-i18n="road_p1_l19">✓ Frase sem termos técnicos para o chamado</li><li data-i18n="road_p1_l20">✓ Service Operations Workspace</li><li data-i18n="road_p1_l21">✓ Varredura de conflitos da tabela inteira</li><li data-i18n="road_p1_l22">✓ Conta de integração e Batch API</li><li data-i18n="road_p1_l23">✓ UI policies com script, Update Selected e edição na lista</li><li data-i18n="road_p1_l24">✓ Importação conferida pela linha de staging; subflows</li><li data-i18n="road_p1_l25">✓ Seis testes às cegas, 168 alvos (inclui CMDB, catálogo e base de conhecimento)</li><li data-i18n="road_p1_l26">✓ Investigação em lote pela lista, com CSV</li><li data-i18n="road_p1_l27">✓ Mapa de automações do campo e alerta de pingue-pongue</li><li data-i18n="road_p1_l28">✓ Service Portal e Employee Center</li><li data-i18n="road_p1_l29">✓ Protótipo da gravação de contexto dentro da instância</li></ul><button type="button" class="road-more" aria-expanded="false" data-more="Ver mais (+26)" data-less="Ver menos">Ver mais (+26)</button></div>
-    <div><div class="n" data-i18n="road_p2_n">FASE 2 · DEPOIS</div><h3 data-i18n="road_p2_h3">Nas lojas e no dia a dia</h3><ul><li data-i18n="road_p2_l1">Chrome Web Store e Edge Add-ons</li><li data-i18n="road_p2_l2">Uso em instâncias reais, com o retorno de quem usa</li><li data-i18n="road_p2_l3">Sempre só no navegador: nada instalado na instância</li></ul></div>
-  </div>
-</div></section>
-
 <div class="wrap end rv" id="instalar">
   <svg class="ring" viewBox="0 0 128 128" aria-hidden="true"><circle cx="64" cy="64" r="38" fill="none" stroke="#244f63" stroke-width="12"/><path class="arc" d="M64 26a38 38 0 1 1-36.4 27" fill="none" stroke="#62d84e" stroke-width="12" stroke-linecap="round"/><path d="M18 40l10 15 15-9" fill="none" stroke="#62d84e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><path d="M64 44v22l14 9" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
   <h2 data-i18n="instalar_h2">Abra um registro, clique no campo, leia o porquê.</h2>
   <p class="sub" data-i18n="instalar_sub">UI16, Workspace e Service Portal · Chrome e Edge · português e inglês · somente leitura · MIT</p>
   <div class="cta" style="justify-content:center;opacity:1;animation:none"><span class="btn soon" aria-disabled="true" data-i18n="instalar_soon">Em breve na Chrome Web Store</span><a class="btn ghost" href="#passos" data-i18n="instalar_try">Testar a demonstração</a></div>
 </div>
-<footer><span>Trail · MIT</span><a href="#faq" data-i18n="footer_faq">Perguntas</a><a href="#acesso" data-i18n="footer_access">Sem admin</a><a href="#roadmap" data-i18n="footer_road">Caminho</a><a href="/privacidade/" target="_blank" rel="noopener" data-i18n="footer_privacy">Privacidade</a><a href="/" data-i18n="footer_other">← outras direções</a></footer>
+<footer><span>Trail · MIT</span><a href="#faq" data-i18n="footer_faq">Perguntas</a><a href="#acesso" data-i18n="footer_access">Sem admin</a><a href="/privacidade/" target="_blank" rel="noopener" data-i18n="footer_privacy">Privacidade</a><a href="/" data-i18n="footer_other">← outras direções</a></footer>
 </main>
 
 <script src="/b3/i18n.js" defer></script>

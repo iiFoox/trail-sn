@@ -1,6 +1,6 @@
 // Verifica a demonstração do site: clique em cada campo troca a análise; links não navegam;
 // confere também #painel (sem sticky, linha do tempo vertical + autoplay), #tbl (10 exemplos),
-// #faq (todos fechados) e #roadmap (5 visíveis + Ver mais).
+// #faq (todos fechados). Método, tipos, "para quem" e roteiro saíram da página em 08/12/2026.
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
@@ -88,9 +88,6 @@ for (const label of ['Registro inteiro', 'Lote', 'Flows', 'Versões', 'Opções'
 await page.locator('#telas .gal').scrollIntoViewIfNeeded();
 await page.click('#galseg button:has-text("Opções")'); await page.waitForTimeout(900);
 if (S) await page.locator('#telas .gal').screenshot({ path: S + 'gal-options.png' });
-await page.locator('#telas .story').scrollIntoViewIfNeeded();
-await page.waitForTimeout(400);
-if (S) await page.locator('#telas .story').screenshot({ path: S + 'gal-story.png' });
 
 // dentro do painel (#painel): sem sticky, linha do tempo vertical e autoplay
 await page.locator('#painel').scrollIntoViewIfNeeded();
@@ -124,18 +121,12 @@ const faqOpen = await page.$$eval('#faq details[open]', (ds) => ds.length);
 if (faqOpen !== 0) errs.push('FAQ deveria começar com 0 abertos, achei ' + faqOpen);
 if (S) await page.locator('#faq').screenshot({ path: S + 'faq-closed.png' });
 
-// Roadmap (#roadmap): no máximo 5 itens visíveis + Ver mais (+22) / Ver menos
-await page.locator('#roadmap').scrollIntoViewIfNeeded();
-const roadVis0 = await page.$$eval('#roadmap .now ul li', (lis) => lis.filter((li) => getComputedStyle(li).display !== 'none').length);
-const roadBtn0 = await page.$eval('#roadmap .road-more', (b) => b.textContent.trim());
-if (roadVis0 !== 5 || !roadBtn0.startsWith('Ver mais')) errs.push(`roadmap inicial inesperado: ${roadVis0} (${roadBtn0})`);
-if (S) await page.locator('#roadmap').screenshot({ path: S + 'roadmap-collapsed.png' });
-await page.click('#roadmap .road-more');
-await page.waitForTimeout(200);
-const roadVis1 = await page.$$eval('#roadmap .now ul li', (lis) => lis.filter((li) => getComputedStyle(li).display !== 'none').length);
-const roadBtn1 = await page.$eval('#roadmap .road-more', (b) => b.textContent.trim());
-if (roadVis1 <= 5 || roadBtn1 !== 'Ver menos') errs.push(`roadmap expandido inesperado: ${roadVis1} (${roadBtn1})`);
-await page.click('#roadmap .road-more');
+// Página enxuta (08/12/2026): quatro seções saíram e nenhum link pode apontar para elas.
+const gone = await page.evaluate(() => ['metodo', 'tipos', 'quem', 'roadmap'].filter((id) => document.getElementById(id)));
+if (gone.length) errs.push('seção que deveria ter saído ainda está na página: ' + gone.join(', '));
+if (await page.locator('#telas .story').count()) errs.push('os quatro cartões da galeria deveriam ter saído');
+const deadAnchors = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].map((a) => a.getAttribute('href')).filter((h) => h.length > 1 && !document.getElementById(h.slice(1))));
+if (deadAnchors.length) errs.push('links para seção que não existe: ' + deadAnchors.join(', '));
 
 // Teste do seletor bilíngue (PT / EN):
 // 1. Clicar em EN: idioma muda para en, textos atualizam, sem overflow
@@ -148,8 +139,8 @@ const langEn = await page.evaluate(() => document.documentElement.lang);
 const titleEn = await page.title();
 const navTryEn = await page.$eval('nav .btn.sm', (el) => el.textContent.trim());
 const tblRowEn = await page.$eval('#tbl tbody tr:first-child td:nth-child(2)', (el) => el.textContent.trim());
-const roadBtnEn = await page.$eval('#roadmap .road-more', (el) => el.textContent.trim());
-const roadItemEn = await page.$eval('#roadmap .now ul li[data-i18n="road_p1_l1"]', (el) => el.textContent.trim());
+const detectsEn = await page.$eval('#antes [data-i18n="antes_detects"]', (el) => el.textContent.trim());
+const heroCtaEn = await page.$eval('.hero .cta .btn.ghost', (el) => ({ text: el.textContent.trim(), href: el.getAttribute('href') }));
 const beforeItemEn = await page.$eval('#antes ol li[data-i18n="antes_without_li1"]', (el) => el.textContent.trim());
 const numbersIntroEn = await page.$eval('#numeros p[data-i18n="numeros_sub"]', (el) => el.textContent.trim());
 const screensIntroEn = await page.$eval('#telas p[data-i18n="telas_sub"]', (el) => el.textContent.trim());
@@ -162,8 +153,8 @@ if (langEn !== 'en') errs.push('ao clicar em EN, documentElement.lang não ficou
 if (!titleEn.includes('Record Forensics')) errs.push('ao clicar em EN, título não mudou para inglês: ' + titleEn);
 if (navTryEn !== 'Try it') errs.push('ao clicar em EN, botão do nav não mudou para "Try it": ' + navTryEn);
 if (!tblRowEn.includes('resolves the incident')) errs.push('ao clicar em EN, exemplo da tabela não traduziu: ' + tblRowEn);
-if (!roadBtnEn.startsWith('View more')) errs.push('ao clicar em EN, botão do roadmap não mudou para "View more...": ' + roadBtnEn);
-if (!roadItemEn.includes('Works without admin')) errs.push('ao clicar em EN, item da Fase 1 do roadmap não mudou para inglês: ' + roadItemEn);
+if (!detectsEn.startsWith('Trail recognizes')) errs.push('ao clicar em EN, a frase do que o Trail reconhece não mudou para inglês: ' + detectsEn);
+if (heroCtaEn.text !== 'Works without admin' || heroCtaEn.href !== '#acesso') errs.push('segundo botão do topo inesperado: ' + JSON.stringify(heroCtaEn));
 if (!beforeItemEn.startsWith('Open record history')) errs.push('ao clicar em EN, passos de comparação não mudaram para inglês: ' + beforeItemEn);
 if (!numbersIntroEn.startsWith('We tested changes')) errs.push('ao clicar em EN, introdução dos resultados não mudou para inglês: ' + numbersIntroEn);
 if (!screensIntroEn.startsWith('The bubble')) errs.push('ao clicar em EN, introdução da galeria não mudou para inglês: ' + screensIntroEn);
@@ -179,17 +170,17 @@ await pageEn.goto(`${base}/b3/?lang=en`);
 await pageEn.waitForTimeout(300);
 const langUrlEn = await pageEn.evaluate(() => document.documentElement.lang);
 const navTryUrlEn = await pageEn.$eval('nav .btn.sm', (el) => el.textContent.trim());
-const roadItemUrlEn = await pageEn.$eval('#roadmap .now ul li[data-i18n="road_p1_l1"]', (el) => el.textContent.trim());
+const detectsUrlEn = await pageEn.$eval('#antes [data-i18n="antes_detects"]', (el) => el.textContent.trim());
 if (langUrlEn !== 'en') errs.push('ao abrir direto com ?lang=en, lang não ficou "en": ' + langUrlEn);
 if (navTryUrlEn !== 'Try it') errs.push('ao abrir direto com ?lang=en, nav não mostrou "Try it": ' + navTryUrlEn);
-if (!roadItemUrlEn.includes('Works without admin')) errs.push('ao abrir direto com ?lang=en, roadmap não ficou em inglês: ' + roadItemUrlEn);
+if (!detectsUrlEn.startsWith('Trail recognizes')) errs.push('ao abrir direto com ?lang=en, a página não ficou em inglês: ' + detectsUrlEn);
 
 await pageEn.reload();
 await pageEn.waitForTimeout(300);
 const langReload = await pageEn.evaluate(() => document.documentElement.lang);
-const roadItemReload = await pageEn.$eval('#roadmap .now ul li[data-i18n="road_p1_l1"]', (el) => el.textContent.trim());
+const detectsReload = await pageEn.$eval('#antes [data-i18n="antes_detects"]', (el) => el.textContent.trim());
 if (langReload !== 'en') errs.push('após reload com ?lang=en / localStorage, idioma não persistiu em EN: ' + langReload);
-if (!roadItemReload.includes('Works without admin')) errs.push('após reload, item do roadmap não permaneceu em inglês: ' + roadItemReload);
+if (!detectsReload.startsWith('Trail recognizes')) errs.push('após reload, a página não permaneceu em inglês: ' + detectsReload);
 await pageEn.close();
 
 // A política publicada para as lojas declara finalidade, autenticação temporária,
@@ -227,11 +218,11 @@ await page.waitForTimeout(300);
 const langPt = await page.evaluate(() => document.documentElement.lang);
 const navTryPt = await page.$eval('nav .btn.sm', (el) => el.textContent.trim());
 const tblRowPt = await page.$eval('#tbl tbody tr:first-child td:nth-child(2)', (el) => el.textContent.trim());
-const roadItemPt = await page.$eval('#roadmap .now ul li[data-i18n="road_p1_l1"]', (el) => el.textContent.trim());
+const detectsPt = await page.$eval('#antes [data-i18n="antes_detects"]', (el) => el.textContent.trim());
 if (langPt !== 'pt-BR') errs.push('ao clicar em PT, documentElement.lang não voltou para "pt-BR": ' + langPt);
 if (navTryPt !== 'Experimentar') errs.push('ao clicar em PT, botão do nav não voltou para "Experimentar": ' + navTryPt);
 if (!tblRowPt.includes('resolve o incidente')) errs.push('ao voltar para PT, exemplo da tabela não voltou para português: ' + tblRowPt);
-if (!roadItemPt.includes('Funciona sem admin')) errs.push('ao voltar para PT, item do roadmap não voltou para português: ' + roadItemPt);
+if (!detectsPt.startsWith('O Trail reconhece')) errs.push('ao voltar para PT, a página não voltou para português: ' + detectsPt);
 
 await page.setViewportSize({ width: 1280, height: 860 });
 await page.waitForTimeout(200);
@@ -259,23 +250,8 @@ if (mobileNumbers.firstRight > mobileNumbers.secondLeft) errs.push('números se 
 if (mobileNumbers.tableOverflow > 0) errs.push('tabela ainda exige rolagem horizontal em 390px: ' + JSON.stringify(mobileNumbers));
 // No celular cada caso é uma linha: o que aconteceu, o tipo detectado e o resultado (código, campo e tempo ficam no computador).
 if (mobileNumbers.visibleTableCells !== 3) errs.push('linha de caso no celular deve mostrar descrição, tipo e resultado: ' + JSON.stringify(mobileNumbers));
-const mobileRoad = await page.evaluate(() => {
-  const road = document.querySelector('.road');
-  const stage = road.querySelector(':scope > div');
-  const line = getComputedStyle(road, '::before');
-  const marker = getComputedStyle(stage, '::before');
-  const roadBox = road.getBoundingClientRect();
-  const stageBox = stage.getBoundingClientRect();
-  const markerCenter = stageBox.left + parseFloat(marker.left) + (parseFloat(marker.width) + parseFloat(marker.borderLeftWidth) * 2) / 2;
-  const lineCenter = roadBox.left + parseFloat(line.left) + parseFloat(line.width) / 2;
-  return {
-    lineDisplay: line.display,
-    lineMarkerDelta: Math.round(Math.abs(lineCenter - markerCenter)),
-    contentGap: Math.round(stage.querySelector('.n').getBoundingClientRect().left - markerCenter),
-    cursorDisplay: getComputedStyle(document.querySelector('.cursor')).display,
-  };
-});
-if (mobileRoad.lineDisplay === 'none' || mobileRoad.lineMarkerDelta > 1 || mobileRoad.contentGap < 32 || mobileRoad.cursorDisplay !== 'none') errs.push('linha do tempo desalinhada em 390px: ' + JSON.stringify(mobileRoad));
+const mobileCursor = await page.evaluate(() => getComputedStyle(document.querySelector('.cursor')).display);
+if (mobileCursor !== 'none') errs.push('o cursor decorativo aparece no celular: ' + mobileCursor);
 await page.locator('#painel').scrollIntoViewIfNeeded();
 await page.waitForTimeout(300);
 const stack390 = await page.evaluate(() => {
@@ -294,14 +270,13 @@ const mobile360 = await page.evaluate(() => {
   return {
     overflow: document.documentElement.scrollWidth - innerWidth,
     numbersOverlap: nums[0].right > nums[1].left,
-    mosaicColumns: getComputedStyle(document.querySelector('.mosaic')).gridTemplateColumns.split(' ').length,
   };
 });
-if (mobile360.overflow > 0 || mobile360.numbersOverlap || mobile360.mosaicColumns !== 2) errs.push('layout ruim em 360px: ' + JSON.stringify(mobile360));
+if (mobile360.overflow > 0 || mobile360.numbersOverlap) errs.push('layout ruim em 360px: ' + JSON.stringify(mobile360));
 
 console.log(JSON.stringify({
   results,
-  checks: { shotPosition, seenCount, progVal, tblInit, faqOpen, roadVis0, roadVis1, background, mobileBackgroundScale, mobileNumbers, mobileRoad, mobile360, stack390 },
+  checks: { shotPosition, seenCount, progVal, tblInit, faqOpen, background, mobileBackgroundScale, mobileNumbers, mobileCursor, mobile360, stack390 },
   brokenImgs,
   overflow1280,
   overflow390,
