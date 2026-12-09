@@ -250,8 +250,9 @@ if (mobileNumbers.firstRight > mobileNumbers.secondLeft) errs.push('números se 
 if (mobileNumbers.tableOverflow > 0) errs.push('tabela ainda exige rolagem horizontal em 390px: ' + JSON.stringify(mobileNumbers));
 // No celular cada caso é uma linha: o que aconteceu, o tipo detectado e o resultado (código, campo e tempo ficam no computador).
 if (mobileNumbers.visibleTableCells !== 3) errs.push('linha de caso no celular deve mostrar descrição, tipo e resultado: ' + JSON.stringify(mobileNumbers));
-const mobileCursor = await page.evaluate(() => getComputedStyle(document.querySelector('.cursor')).display);
-if (mobileCursor !== 'none') errs.push('o cursor decorativo aparece no celular: ' + mobileCursor);
+// A bolinha que seguia o mouse saiu do site em 08/12/2026 (pedido do dono).
+const mobileCursor = await page.locator('.cursor, #cursor').count();
+if (mobileCursor !== 0) errs.push('a bolinha que segue o mouse voltou para a página');
 await page.locator('#painel').scrollIntoViewIfNeeded();
 await page.waitForTimeout(300);
 const stack390 = await page.evaluate(() => {

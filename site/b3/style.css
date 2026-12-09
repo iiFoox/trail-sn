@@ -198,10 +198,6 @@ footer a{text-decoration:none}footer a:hover{color:var(--fg)}
 #trails{position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.72}
 nav{transition:box-shadow .4s,background .4s,transform .5s var(--ease),opacity .4s}
 nav.hide{transform:translate(-50%,-140%);opacity:0}
-.cursor{position:fixed;left:0;top:0;width:28px;height:28px;border:1.5px solid rgba(98,216,78,.7);border-radius:50%;pointer-events:none;z-index:70;transform:translate(-50%,-50%);transition:width .25s,height .25s,border-color .25s,background .25s;mix-blend-mode:screen}
-.cursor.on{width:52px;height:52px;border-color:rgba(98,216,78,.9);background:rgba(98,216,78,.08)}
-.cursor.hid{opacity:0}
-@media (hover:none){.cursor{display:none}}
 .tile{transform-style:preserve-3d;will-change:transform}
 .tile.tilt{transition:transform .08s linear,border-color .35s}
 .marquee{overflow:hidden;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:14px 0;background:rgba(4,18,26,.5);mask-image:linear-gradient(90deg,transparent,#000 10%,#000 90%,transparent)}
@@ -232,7 +228,7 @@ nav.hide{transform:translate(-50%,-140%);opacity:0}
 .btn .shine{position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);transform:translateX(-120%);transition:transform .7s var(--ease)}
 .btn:hover .shine{transform:translateX(120%)}
 .wrap-method-line{position:absolute;left:-28px;top:0;bottom:0;width:2px}
-@media (prefers-reduced-motion:reduce){.cursor,#trails,.marquee .track{display:none}.hero .stage.parallax *{transform:none!important}}
+@media (prefers-reduced-motion:reduce){#trails,.marquee .track{display:none}.hero .stage.parallax *{transform:none!important}}
 
 /* ---------- conteúdo extra (B3.1) ---------- */
 section{padding-block:84px}
@@ -357,7 +353,6 @@ section{scroll-margin-top:88px}
 /* Celular: leitura primeiro, sem números ou colunas disputando o mesmo espaço. */
 @media (max-width:600px){
   html{scroll-padding-top:76px}
-  .cursor{display:none}
   .wrap{padding-left:max(20px,env(safe-area-inset-left));padding-right:max(20px,env(safe-area-inset-right))}
   section{padding-block:64px;scroll-margin-top:76px}
   h2{font-size:clamp(32px,9.4vw,38px);line-height:1.08;max-width:none;text-wrap:pretty}

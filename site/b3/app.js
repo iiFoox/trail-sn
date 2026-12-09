@@ -296,26 +296,6 @@
     nav.classList.toggle('hide', scrollY > lastY + 6 && scrollY > 300); if (Math.abs(scrollY - lastY) > 6) lastY = scrollY;
   }, { passive: true });
 
-  // ---------- cursor próprio (só com mouse) ----------
-  const cur = $('#cursor');
-  if (!reduce && matchMedia('(hover:hover)').matches) {
-    let cx = innerWidth / 2, cy = innerHeight / 2, tx = cx, ty = cy;
-    // O loop só roda enquanto o cursor ainda não alcançou o ponteiro; parado, não gasta quadro nenhum.
-    let moving = false;
-    const loop = () => {
-      cx += (tx - cx) * .22; cy += (ty - cy) * .22;
-      cur.style.transform = `translate(${cx}px,${cy}px) translate(-50%,-50%)`;
-      if (Math.abs(tx - cx) + Math.abs(ty - cy) > .3) requestAnimationFrame(loop); else moving = false;
-    };
-    addEventListener('pointermove', (e) => { tx = e.clientX; ty = e.clientY; cur.classList.remove('hid'); if (!moving) { moving = true; requestAnimationFrame(loop); } }, { passive: true });
-    addEventListener('pointerleave', () => cur.classList.add('hid'));
-    // dentro de um iframe a página para de receber o mouse: esconde a bolinha em vez de deixá-la presa na borda
-    document.addEventListener('pointerover', (e) => { if (e.target.tagName === 'IFRAME') cur.classList.add('hid'); });
-    document.addEventListener('mouseleave', () => cur.classList.add('hid'));
-    addEventListener('blur', () => cur.classList.add('hid'));
-    document.addEventListener('pointerover', (e) => cur.classList.toggle('on', !!e.target.closest('a,button,.tile,.q,.seg')));
-  } else cur.remove();
-
   // ---------- fundo: correntes contínuas, independentes do cursor ----------
   const cv = $('#trails');
   if (!reduce && cv) {

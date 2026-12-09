@@ -33,7 +33,9 @@ A pedido do dono ("olha esse espaçamento gigante"; "mais clean e melhor pra cel
   - O CSS e o JS dessas seções (`.method`, `.mosaic`, `.who`, `.road`, observador dos passos) continuam nos arquivos sem uso; as imagens `frame-1/2.webp`, `panel-verdict.webp` e `options-dark.webp` também. Não quebram nada; dá para limpar depois.
   - `_site-demo.mjs`: as checagens do roteiro e do mosaico saíram; entrou a de que as seções cortadas não existem e de que nenhum link aponta para seção inexistente. A persistência do idioma passou a ser conferida pela frase nova.
   - O roteiro era o único lugar do site com a lista completa do que a extensão faz (32 itens). Se fizer falta, o conteúdo está no histórico do git (`site/b3/index.html` e `i18n.js` antes deste commit).
-- **Em aberto:** o merge na `master` (leva a 1.4.8 e a 1.4.9 de uma vez e publica o site) é decisão do dono. As capturas de `site/b3/img/` não foram refeitas (o painel mudou pouco). `tests/e2e/_site-check.mjs` é um script antigo com caminhos de outra máquina e não roda aqui; não mexi. O conector da Vercel desta sessão está na conta da empresa, não na do projeto: não foi usado.
+- **Bolinha verde que seguia o mouse: removida** (pedido do dono). Saíram o elemento, o CSS e o laço em `app.js`; o teste confere que ela não volta.
+- **Publicado em 08/12/2026, a pedido do dono ("publica tudo"):** a `master` avançou direto (fast-forward) até a `fix/1.4.9-revisao`, levando a 1.4.8 e a 1.4.9 de uma vez, e a Vercel publica o site a partir dela. O envio às lojas continua sendo do dono.
+- **Em aberto:** as capturas de `site/b3/img/` não foram refeitas (o painel mudou pouco). `tests/e2e/_site-check.mjs` é um script antigo com caminhos de outra máquina e não roda aqui; não mexi. O conector da Vercel desta sessão está na conta da empresa, não na do projeto: não foi usado.
 
 ---
 
