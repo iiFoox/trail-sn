@@ -10,6 +10,27 @@ Convenções:
 
 ---
 
+## 2026-12-08 — Site: demonstrações na 1.4.9, respiro e versão enxuta para celular e tablet (Claude)
+
+A pedido do dono ("olha esse espaçamento gigante"; "mais clean e melhor pra celular e tablets, no celular parece ter bastante informação"). Tudo na `fix/1.4.9-revisao`; **nada foi para a `master`**, que é o que a Vercel publica (o dono usa a `master` como produção e as branches como desenvolvimento). A branch foi enviada ao GitHub em 08/12.
+
+- **Demonstrações:** `tests/e2e/_sync-site.sh` rodado com o build da 1.4.9 (`site/assets` e os nomes com hash em `site/demo/*.html`).
+- **Espaço antes do fecho ("Abra um registro…"):** eram 84px do fim da seção anterior somados a 140px do `.end`. Agora 40px no computador e 16px no celular.
+- **Celular (até 600px): de 23.310px para cerca de 16.900px de altura (−27%), sem tirar seção.**
+  - Topo: ficam o formulário e a resposta; o terminal, o "Rodar de novo" e a faixa de nomes de tabela saem.
+  - "Quatro passos" e os quatro cartões da galeria: só o texto (a demonstração ao vivo logo abaixo já mostra); as capturas continuam no tablet e no computador.
+  - "Dentro do painel": os dez passos viram uma faixa que desliza **acima** do painel, e o passo ativo rola para a vista (`app.js`). Antes eram dez linhas abaixo de um painel de 620px: legenda e painel nunca cabiam na mesma tela.
+  - Tipos de causa: duas colunas com ícone, nome e certeza; o toque abre o sinal na largura toda.
+  - Casos medidos: uma linha por caso (o que aconteceu, tipo e resultado). Código, campo e tempo ficam no computador.
+- **Tablet (601 a 960px):** formulário e resposta lado a lado no topo; tipos em três colunas; a bolinha da fase do roteiro não encosta mais no rótulo.
+- **Bug que valia para celular e tablet:** a regra geral `.steps{gap:16vh}` vinha depois da regra de tela pequena e a anulava; os três passos do método ficavam com um vão enorme entre eles. Corrigido no bloco novo do fim do `style.css`.
+- **Bug no computador estreito (961 a 1100px):** o painel do topo, que se desloca com o ponteiro, passava 8px da tela e criava rolagem horizontal. `main{overflow-x:clip}`.
+- **Textos mais curtos (PT e EN, `i18n.js` e o texto de reserva do `index.html`):** introdução dos passos, os três parágrafos do método (sem `sys_audit`, `sys_mod_count` e "checkpoint", pela regra de linguagem simples do `PEDIDO-SITE.md`), introdução do painel, dos tipos e da galeria. "Passe o mouse" virou "Toque ou clique"; "Experimente ao lado" virou "Experimente" (no celular o formulário fica abaixo); o subtítulo "o painel à direita acompanha" só aparece onde há painel à direita.
+- **Teste:** `tests/e2e/_site-demo.mjs` atualizado em quatro pontos para o layout novo (linha de caso com 3 células no celular, faixa de passos acima do painel, tipos em 2 colunas em 360px, texto do modo avançado) e passando. Conferido sem estouro de largura em 13 larguras (320 a 1920px) em PT e EN, e por captura no celular, no tablet e no computador.
+- **Em aberto:** o merge na `master` (leva a 1.4.8 e a 1.4.9 de uma vez e publica o site) é decisão do dono. As capturas de `site/b3/img/` não foram refeitas (o painel mudou pouco). `tests/e2e/_site-check.mjs` é um script antigo com caminhos de outra máquina e não roda aqui; não mexi. O conector da Vercel desta sessão está na conta da empresa, não na do projeto: não foi usado.
+
+---
+
 ## 2026-12-07 — 1.4.9: motor em rajadas de gravação e acabamento da interface (Claude)
 
 Quarto bloco do dia, continuação do "até ficar 100%". Entra num commit próprio na `fix/1.4.9-revisao`. Sem push.

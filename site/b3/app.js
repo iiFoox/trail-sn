@@ -437,6 +437,8 @@
       const co = cos[cur];
       insideFrame?.contentWindow?.postMessage({ type: 'trail-demo-tab', tab: co.dataset.tab }, '*');
       insideImg.style.transform = `translateY(${-(+co.dataset.y || 0)}px)`;
+      const strip = co.parentElement;
+      if (strip && strip.scrollWidth > strip.clientWidth + 4) strip.scrollTo({ left: Math.max(0, co.offsetLeft - 2), behavior: reduce ? 'auto' : 'smooth' });
       if (reset) { elapsed = 0; lastTs = performance.now(); }
     };
     cos.forEach((co, i) => co.addEventListener('click', () => go(i, true)));

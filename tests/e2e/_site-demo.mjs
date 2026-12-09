@@ -167,7 +167,7 @@ if (!roadItemEn.includes('Works without admin')) errs.push('ao clicar em EN, ite
 if (!beforeItemEn.startsWith('Open record history')) errs.push('ao clicar em EN, passos de comparação não mudaram para inglês: ' + beforeItemEn);
 if (!numbersIntroEn.startsWith('We tested changes')) errs.push('ao clicar em EN, introdução dos resultados não mudou para inglês: ' + numbersIntroEn);
 if (!screensIntroEn.startsWith('The bubble')) errs.push('ao clicar em EN, introdução da galeria não mudou para inglês: ' + screensIntroEn);
-if (!advancedEn.includes('off by default')) errs.push('modo avançado não traduziu: ' + advancedEn);
+if (!advancedEn.startsWith('Advanced mode, optional')) errs.push('modo avançado não traduziu: ' + advancedEn);
 if (!traceEn.includes('newest to oldest')) errs.push('ordem do Rastro não traduziu: ' + traceEn);
 if (privacyLinkEn.text !== 'Privacy') errs.push('link da política não traduziu: ' + privacyLinkEn.text);
 if (privacyLinkEn.target !== '_blank' || !privacyLinkEn.rel?.split(/\s+/).includes('noopener')) errs.push('política não abre em aba separada com isolamento');
@@ -257,7 +257,8 @@ const mobileNumbers = await page.evaluate(() => {
 });
 if (mobileNumbers.firstRight > mobileNumbers.secondLeft) errs.push('números se sobrepõem em 390px: ' + JSON.stringify(mobileNumbers));
 if (mobileNumbers.tableOverflow > 0) errs.push('tabela ainda exige rolagem horizontal em 390px: ' + JSON.stringify(mobileNumbers));
-if (mobileNumbers.visibleTableCells !== 6) errs.push('tabela perdeu informações no celular: ' + JSON.stringify(mobileNumbers));
+// No celular cada caso é uma linha: o que aconteceu, o tipo detectado e o resultado (código, campo e tempo ficam no computador).
+if (mobileNumbers.visibleTableCells !== 3) errs.push('linha de caso no celular deve mostrar descrição, tipo e resultado: ' + JSON.stringify(mobileNumbers));
 const mobileRoad = await page.evaluate(() => {
   const road = document.querySelector('.road');
   const stage = road.querySelector(':scope > div');
@@ -282,7 +283,8 @@ const stack390 = await page.evaluate(() => {
   const c = document.getElementById('callouts').getBoundingClientRect();
   return { shotTop: Math.round(s.top), shotBottom: Math.round(s.bottom), calloutsTop: Math.round(c.top) };
 });
-if (!(stack390.calloutsTop >= stack390.shotBottom - 4)) errs.push('em 390px a linha do tempo não ficou abaixo do painel: ' + JSON.stringify(stack390));
+// Em tela pequena os passos são uma faixa que desliza, acima do painel que eles explicam (os dois cabem na mesma tela).
+if (!(stack390.calloutsTop < stack390.shotTop)) errs.push('em 390px a faixa de passos não ficou acima do painel: ' + JSON.stringify(stack390));
 if (S) await page.locator('#painel').screenshot({ path: S + 'painel-timeline-390.png' });
 
 await page.setViewportSize({ width: 360, height: 780 });
@@ -295,7 +297,7 @@ const mobile360 = await page.evaluate(() => {
     mosaicColumns: getComputedStyle(document.querySelector('.mosaic')).gridTemplateColumns.split(' ').length,
   };
 });
-if (mobile360.overflow > 0 || mobile360.numbersOverlap || mobile360.mosaicColumns !== 1) errs.push('layout ruim em 360px: ' + JSON.stringify(mobile360));
+if (mobile360.overflow > 0 || mobile360.numbersOverlap || mobile360.mosaicColumns !== 2) errs.push('layout ruim em 360px: ' + JSON.stringify(mobile360));
 
 console.log(JSON.stringify({
   results,
