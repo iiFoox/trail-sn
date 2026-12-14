@@ -24,10 +24,12 @@ export type AccessLevel = 'full' | 'partial' | 'none';
 export interface AccessReport {
   level: AccessLevel;
   states: Record<Source, AccessState>;
-  /** Fontes negadas (401/403), por nome técnico, para o usuário copiar no chamado. */
+  /** Fontes negadas (403), por nome técnico, para o usuário copiar no chamado. */
   denied: Source[];
   /** Fontes que não responderam a tempo: não é falta de acesso, é instância lenta. */
   slow: Source[];
+  /** Alguma fonte respondeu 401: a sessão expirou (as fontes afetadas estão em `slow` e, em `states`, como 'expired'). */
+  sessionExpired?: boolean;
   checkedAt: string;
 }
 
@@ -37,7 +39,7 @@ export interface AccessReport {
  *
  * O prazo conta também o tempo na fila do cliente (6 por vez), então com a instância lenta as últimas fontes
  * estouravam e apareciam como "sem acesso" para quem é admin. Agora: prazo maior, e o que não responder a tempo vai
- * para `slow`, separado de `denied` (401/403).
+ * para `slow`, separado de `denied` (403). Sessão expirada (401) também vai para `slow`, com `sessionExpired`.
  */
 export async function detectAccess(client: RestClient, timeoutMs = 8000): Promise<AccessReport> {
   // Prazo contado quando a sondagem sai da fila; desistiu, sai da fila sem ir à instância.
@@ -50,8 +52,10 @@ export async function detectAccess(client: RestClient, timeoutMs = 8000): Promis
   const readable = (s: AccessState) => s === 'ok' || s === 'empty';
   const denied = SOURCES.filter((s) => states[s] === 'denied');
   const slow = SOURCES.filter((s) => !readable(states[s]) && states[s] !== 'denied');
+  // 401 em alguma fonte: a sessão acabou. As fontes ficam em `slow` (não responderam), nunca em `denied`.
+  const sessionExpired = SOURCES.some((s) => states[s] === 'expired');
   const level: AccessLevel = !readable(states.sys_audit) ? 'none' : denied.length || slow.length ? 'partial' : 'full';
-  return { level, states, denied, slow, checkedAt: new Date().toISOString() };
+  return { level, states, denied, slow, ...(sessionExpired ? { sessionExpired } : {}), checkedAt: new Date().toISOString() };
 }
 
 /** Retenção configurada em sys_auto_flush para as tabelas de rastro (só regras sem condição). Negado → vazio. */

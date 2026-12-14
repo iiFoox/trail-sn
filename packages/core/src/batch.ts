@@ -69,9 +69,12 @@ export function groupBatch(items: BatchItem[]): BatchGroup[] {
   return [...groups.values()].sort((a, b) => b.count - a.count); // empate: ordem em que apareceram
 }
 
+/** Número puro, com sinal de menos e vírgula ou ponto decimal: não precisa da proteção contra fórmula. */
+const PLAIN_NUMBER = /^-?\d+([.,]\d+)?$/;
 const csvCell = (v: string | number | undefined, separator: string) => {
-  // Texto da instância começando com = + - @ vira fórmula no Excel: vai como texto.
-  const s = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? `'${v}` : String(v ?? '');
+  // Texto da instância começando com = + - @ vira fórmula no Excel: vai como texto. Número puro negativo ("-1",
+  // "-2,5") não é fórmula e fica como está: com o apóstrofo, a planilha deixava de somar a coluna.
+  const s = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) && !PLAIN_NUMBER.test(v) ? `'${v}` : String(v ?? '');
   return /[",;\n]/.test(s) || s.includes(separator) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 

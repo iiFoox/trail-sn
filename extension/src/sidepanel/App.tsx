@@ -1,5 +1,5 @@
 import type { AccessReport } from '@trail/core';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { demoBatch, demoRecord, demoState, describeLink } from '../shared/demo';
 import { fmt, t } from '../shared/i18n';
 import { applyTheme, comboFromEvent, getPrefs, normalize, onThemeApplied, PREFS_KEY, resolvedTheme, savePrefs, type Prefs } from '../shared/prefs';
@@ -10,11 +10,13 @@ import { Result } from './Result';
 import { Batch } from './Batch';
 import { setTrackedTab } from '../shared/tabRef';
 import { send, storageKey, type TabState } from '../shared/messages';
-import { isEnabled, looksLikeServiceNow } from '../shared/instances';
+import { hasHostPermission, isEnabled, isListed, looksLikeServiceNow } from '../shared/instances';
 import { ErrorMsg } from './ErrorMsg';
 import { setDisplayTimeZone } from '../shared/tz';
+import { sourceLabel } from '../shared/engineText';
 
-const s = t(getPrefs().lang);
+const lang = getPrefs().lang;
+const s = t(lang);
 const params = new URLSearchParams(location.search);
 const isDemo = params.has('demo');
 /** Aberto como janela separada (chrome.windows), não como painel lateral. */
@@ -74,6 +76,33 @@ export function App() {
     setToast(msg);
     if (msg) toastTimer.current = window.setTimeout(() => setToast(undefined), 3200);
   };
+
+  // Esc com o foco num campo de texto é do campo: limpa a busca (ou só tira o foco) e não fecha o painel flutuante nem
+  // a folha que estiver por baixo. Fica na fase de captura para valer antes dos outros ouvintes de Esc.
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.key !== 'Escape' || !el || !(/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+      const inp = el as HTMLInputElement;
+      if (el.tagName === 'INPUT' && ['checkbox', 'radio', 'button', 'submit'].includes(inp.type)) return;
+      e.preventDefault(); e.stopPropagation();
+      // Campo de busca com texto: o primeiro Esc limpa (e avisa o componente); vazio, ou outro campo, só sai do campo.
+      if (el.tagName === 'INPUT' && inp.type === 'search' && inp.value) { inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+      else el.blur();
+    };
+    addEventListener('keydown', on, true);
+    return () => removeEventListener('keydown', on, true);
+  }, []);
+
+  // Leitor de tela: anuncia só o começo ("Investigando…") e o fim da análise; os passos que giram na animação não são lidos.
+  const busy = state?.status === 'running' || state?.batch?.status === 'running';
+  const wasBusy = useRef(false);
+  const [live, setLive] = useState('');
+  useEffect(() => {
+    if (busy) setLive(s.running);
+    else if (wasBusy.current) setLive(state?.status === 'error' ? s.errorTitle : s.doneAnnounce);
+    wasBusy.current = busy;
+  }, [busy, state?.status]);
 
   // Investigar outro campo do mesmo registro (a partir da linha do tempo) ou registro inteiro no demo.
   const demoTimer = useRef<number>();
@@ -195,17 +224,42 @@ export function App() {
 
   // Instância da aba ativa ainda não conectada: o painel oferece conectar, em vez de ficar vazio.
   const [needsConnect, setNeedsConnect] = useState<string>();
+  // Na lista de instâncias (sincronizada), mas sem a permissão de host neste navegador: o painel oferece reconectar.
+  const [reconnect, setReconnect] = useState(false);
+  const lastUrl = useRef<string>();
   async function refreshConnected(url?: string) {
-    if (!url || !looksLikeServiceNow(url)) { setNeedsConnect(undefined); return; }
+    lastUrl.current = url;
     try {
-      const o = new URL(url).origin;
-      setNeedsConnect((await isEnabled(o)) ? undefined : o);
-    } catch { setNeedsConnect(undefined); }
+      const u = url ? new URL(url) : undefined;
+      if (!u || u.protocol !== 'https:') { setNeedsConnect(undefined); setReconnect(false); return; }
+      const o = u.origin;
+      // Domínio próprio não tem cara de ServiceNow: vale por estar na lista, mesmo sem a permissão.
+      const listed = await isListed(o).catch(() => false);
+      if (lastUrl.current !== url) return; // a aba mudou enquanto conferia
+      if (!looksLikeServiceNow(url) && !listed) { setNeedsConnect(undefined); setReconnect(false); return; }
+      const on = listed && (await hasHostPermission(o));
+      if (lastUrl.current !== url) return;
+      setNeedsConnect(on ? undefined : o); setReconnect(!on && listed);
+    } catch { setNeedsConnect(undefined); setReconnect(false); }
   }
+  // Permissão concedida ou retirada (nas configurações do navegador, no popup, nas opções): o painel confere de novo.
+  useEffect(() => {
+    if (isDemo || !chrome.permissions?.onAdded) return;
+    const on = () => { void refreshConnected(lastUrl.current); };
+    // Os tipos instalados não declaram removeListener nestes dois eventos (existe no navegador).
+    const added = chrome.permissions.onAdded as unknown as chrome.events.Event<() => void>;
+    const removed = chrome.permissions.onRemoved as unknown as chrome.events.Event<() => void>;
+    added.addListener(on); removed.addListener(on);
+    return () => { added.removeListener(on); removed.removeListener(on); };
+  }, []);
+  // Permissão negada pelo navegador: o aviso fica na tela até a pessoa fechar ou tentar de novo (antes sumia em 3 s).
+  const [permDenied, setPermDenied] = useState(false);
+  useEffect(() => setPermDenied(false), [needsConnect]);
   const connect = async () => {
     if (!needsConnect) return;
-    const ok = await chrome.permissions.request({ origins: [`${needsConnect}/*`] });
-    if (!ok) { showToast(s.permissionDenied); return; }
+    setPermDenied(false);
+    const ok = await chrome.permissions.request({ origins: [`${needsConnect}/*`] }).catch(() => false);
+    if (!ok) { setPermDenied(true); return; }
     await send({ type: 'activate', origin: needsConnect });
     setNeedsConnect(undefined);
     showToast(s.connected);
@@ -234,7 +288,7 @@ export function App() {
         {isFloat && <span class="fmark" aria-hidden="true"><TrailMark /></span>}
         {isFloat && <b class="fname">Trail</b>}
         {origin && <span class="host" title={origin}>{origin.replace(/^https?:\/\//, '')}</span>}
-        {level && <span class={`dot ${level === 'full' ? '' : level}`} title={level} />}
+        {level && <span class={`dot ${level === 'full' ? '' : level}`} role="img" title={s.accessLevel[level] ?? level} aria-label={s.accessLevel[level] ?? level} />}
         <div class="actions">
           {isDemo && <span class="demo-badge">{s.demoBadge}</span>}
           {/* Ordem pedida: configurações, painel lateral, tema, fechar. */}
@@ -262,9 +316,15 @@ export function App() {
       <main class="wrap">
         {needsConnect && !state?.result && (
           <div class="card connect">
-            <div class="title">{s.connectTitle}</div>
-            <p class="muted small">{s.connectHint}</p>
-            <button class="btn primary big full" onClick={connect}>{Glyph.plug} {s.activate}</button>
+            <div class="title">{reconnect ? s.reconnectTitle : s.connectTitle}</div>
+            <p class="muted small">{reconnect ? s.instNoPermission : s.connectHint}</p>
+            {permDenied && (
+              <div class="notice bad small keep" role="alert">
+                <span class="grow">{s.permissionDenied}</span>
+                <button class="drawer-x inline" aria-label={s.p.close} title={s.p.close} onClick={() => setPermDenied(false)}>✕</button>
+              </div>
+            )}
+            <button class="btn primary big full" onClick={connect}>{Glyph.plug} {permDenied ? s.p.ux.retry : reconnect ? s.instReconnect : s.activate}</button>
           </div>
         )}
         {state?.access && !state.result && <AccessNotice report={state.access} />}
@@ -295,8 +355,11 @@ export function App() {
           </div>
         )}
       </main>
-      <ManualDrawer origin={origin} table={state?.ctx?.table ?? state?.result?.target.table ?? state?.batch?.table} sysId={state?.ctx?.sysId ?? state?.result?.target.sysId ?? state?.batch?.sysId} display={state?.ctx?.display ?? (state?.ctx?.sysId && state.ctx.sysId !== state?.result?.target.sysId ? undefined : state?.result?.target.display) ?? state?.batch?.display} field={state?.result?.target.field} tabId={tabId} open={!state?.result && !state?.batch}
+      <ManualDrawer origin={origin} table={state?.ctx?.table ?? state?.result?.target.table ?? state?.batch?.table} sysId={state?.ctx?.sysId ?? state?.result?.target.sysId ?? state?.batch?.sysId} display={state?.ctx?.display ?? (state?.ctx?.sysId && state.ctx.sysId !== state?.result?.target.sysId ? undefined : state?.result?.target.display) ?? state?.batch?.display}
+        // No erro não há resultado: o campo é o do pedido que falhou (antes a gaveta voltava para "state").
+        field={state?.result?.target.field ?? (state?.status === 'error' ? state.pending?.target.field : undefined)} tabId={tabId} open={!state?.result && !state?.batch}
         onDemo={(f, whole) => (whole ? runDemoRecord() : runDemoField(f))} />
+      <div class="sr-only" role="status" aria-live="polite">{live}</div>
       {toast && <div class="toast" role="status" onClick={() => showToast()}>{toast}</div>}
     </>
   );
@@ -317,13 +380,22 @@ const CAPS: { key: string; sources: string[] }[] = [
   { key: 'tx', sources: ['syslog_transaction'] },
 ];
 function AccessNotice({ report }: { report: AccessReport }) {
+  // Sessão expirada (401): pede novo login, em vez de listar as fontes como lentas ou negadas.
+  if (report.sessionExpired) {
+    return (
+      <div class="notice bad">
+        <div class="title">{s.sessionExpiredTitle}</div>
+        <div class="small">{s.errSession}</div>
+      </div>
+    );
+  }
   if (report.level === 'full') return null;
   // Só demorou a responder (não é 401/403): aviso leve, sem lista.
   if (!report.denied.length && report.slow?.length) {
     return (
       <div class="notice">
         <div class="title">{s.accessSlowTitle}</div>
-        <div class="small">{fmt(s.accessSlow, { sources: report.slow.join(', ') })}</div>
+        <div class="small">{fmt(s.accessSlow, { sources: report.slow.map((x) => sourceLabel(x, lang)).join(', ') })}</div>
       </div>
     );
   }
@@ -377,10 +449,23 @@ function ManualDrawer({ origin, table, sysId, display, field, tabId, open, onDem
       : await send<{ error?: string } | undefined>({ type: 'investigate', origin, mode: here, tabId, target: /^[0-9a-f]{32}$/.test(r2) ? { table: t2, sysId: r2, field: f2 } : { table: t2, number: r2, field: f2 } });
     if (res && typeof res === 'object' && res.error) { setBad(true); setOpen(true); }
   };
+  // A gaveta é fixa no rodapé: o conteúdo reserva a altura real dela (aberta ou fechada), senão o fim de uma lista
+  // longa ficava escondido atrás da gaveta aberta.
+  const box = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const set = () => root.style.setProperty('--drawer-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => { ro.disconnect(); root.style.removeProperty('--drawer-h'); };
+  }, []);
   const canGo = isDemo || (!!origin && !!tbl && !!rec && (whole || !!fld));
   const onEnter = (e: KeyboardEvent) => { if (e.key === 'Enter' && canGo) { e.preventDefault(); void go(); } };
   return (
-    <details class="drawer" open={isOpen} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+    <details class="drawer" ref={box} open={isOpen} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary>{Glyph.search} {s.manualTitle}
         {isOpen && <button class="drawer-x" aria-label={s.p.close} title={s.p.close} onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(false); }}>✕</button>}
       </summary>
@@ -390,11 +475,13 @@ function ManualDrawer({ origin, table, sysId, display, field, tabId, open, onDem
           <button aria-pressed={whole} onClick={() => setWhole(true)}>{s.p.manualRecord}</button>
         </div>
         <div class={whole ? '' : 'grid2'}>
-          <div class="field"><label>{s.table}</label><input aria-label={s.table} value={tbl} onKeyDown={onEnter} onInput={(e) => setTbl((e.target as HTMLInputElement).value)} /></div>
-          {!whole && <div class="field"><label>{s.field}</label><input aria-label={s.field} value={fld} onKeyDown={onEnter} onInput={(e) => setFld((e.target as HTMLInputElement).value)} /></div>}
+          <div class="field"><label for="mn-table">{s.table}</label><input id="mn-table" value={tbl} onKeyDown={onEnter} onInput={(e) => setTbl((e.target as HTMLInputElement).value)} /></div>
+          {!whole && <div class="field"><label for="mn-field">{s.field}</label><input id="mn-field" value={fld} onKeyDown={onEnter} onInput={(e) => setFld((e.target as HTMLInputElement).value)} /></div>}
         </div>
         {whole && <div class="muted small">{s.p.manualRecordHint}</div>}
-        <div class="field"><label>{s.record}</label><input aria-label={s.record} value={rec} placeholder="INC0010001" onKeyDown={onEnter} onInput={(e) => setRec((e.target as HTMLInputElement).value)} /></div>
+        <div class="field"><label for="mn-record">{s.record}</label><input id="mn-record" aria-describedby="mn-hint" value={rec} placeholder="INC0010001" onKeyDown={onEnter} onInput={(e) => setRec((e.target as HTMLInputElement).value)} /></div>
+        {/* Dica fixa: o formato esperado aparece antes de a pessoa errar. */}
+        <div class="muted small" id="mn-hint">{whole ? s.manualHintRecord : s.manualHint}</div>
         {bad && <div class="notice bad small" role="alert">{s.manualBad}</div>}
         <div class="row">
           <button class="btn primary" onClick={go} disabled={!canGo}>{Glyph.search} {s.investigate}</button>

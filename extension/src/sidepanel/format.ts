@@ -5,12 +5,43 @@
 import type { Change, Evidence, Investigation, TraceItem } from '@trail/core';
 import { fmt, t } from '../shared/i18n';
 import { getPrefs } from '../shared/prefs';
-import { dayNumber, tzOpt } from '../shared/tz';
+import { dayNumber, displayTimeZone, tzOpt } from '../shared/tz';
 import { engineText } from '../shared/engineText';
 
 export const lang = getPrefs().lang;
 const s = t(lang);
 const P = s.p;
+
+/**
+ * Locale das datas. Interface em inglês: o inglês do navegador quando ele é inglês (en-GB mostra dia/mês, en-US
+ * mês/dia); navegador em outra língua, en-US. Antes o inglês era sempre en-US, e quem lê dia/mês trocava os dois.
+ */
+export function dateLocale(l: string = lang, browser?: string): string {
+  if (l !== 'en') return 'pt-BR';
+  let nav = browser;
+  if (nav === undefined) { try { nav = typeof navigator !== 'undefined' ? navigator.language ?? '' : ''; } catch { nav = ''; } }
+  if (!/^en(-|$)/i.test(nav)) return 'en-US';
+  try { return Intl.DateTimeFormat.supportedLocalesOf([nav])[0] ?? 'en-US'; } catch { return 'en-US'; }
+}
+export const locale = dateLocale();
+
+/**
+ * O fuso em que os horários estão escritos, para o que sai do painel (PDF, CSV, texto copiado): o nome do fuso e a
+ * diferença para o UTC naquela data ("America/Sao_Paulo (GMT-3)"). Sem o fuso do ServiceNow, vale o do navegador.
+ */
+export function tzLabel(at: Date = new Date()): string {
+  let name = displayTimeZone() ?? '';
+  try { if (!name) name = Intl.DateTimeFormat().resolvedOptions().timeZone ?? ''; } catch { /* sem Intl */ }
+  let off = '';
+  try { off = new Intl.DateTimeFormat('en-US', { timeZoneName: 'shortOffset', ...tzOpt() }).formatToParts(at).find((p) => p.type === 'timeZoneName')?.value ?? ''; } catch { /* navegador antigo */ }
+  if (!name) return off || 'UTC';
+  return off && off !== name ? `${name} (${off})` : name;
+}
+
+/** Data e hora completas (com ano e segundos) no fuso do painel: CSV, "gerado em". */
+export function stamp(d: Date): string {
+  return d.toLocaleString(locale, { ...tzOpt() });
+}
 
 /** Link para o passo na instância: o registro pelo sys_id ou a lista já filtrada. */
 export function refLink(origin: string, ref: { table: string; sysId?: string; query?: string }): string {
@@ -30,7 +61,7 @@ export function fieldName(r: Investigation): string {
 export function parts(utc: string): { date: string; time: string; full: string; rel: string } {
   const d = new Date(utc.replace(' ', 'T') + 'Z');
   if (isNaN(d.getTime())) return { date: utc, time: '', full: utc, rel: '' };
-  const loc = lang === 'en' ? 'en-US' : 'pt-BR';
+  const loc = locale;
   // Mudança de outro ano leva o ano: "17/10" de 2023 lia-se como deste ano.
   const otherYear = d.getUTCFullYear() !== new Date().getUTCFullYear();
   const date = d.toLocaleDateString(loc, { day: '2-digit', month: '2-digit', ...(otherYear ? { year: 'numeric' as const } : {}), ...tzOpt() });
@@ -94,10 +125,11 @@ export function lossReason(e: Evidence, field: string, day = ''): string {
 /** Retenção padrão das fontes de rastro (sys_auto_flush): o que sustenta a resposta some depois disso. */
 const RETENTION_DAYS: Record<string, number> = { sysevent: 7, sys_flow_context: 14, syslog_transaction: 56 };
 /** Dias até a prova principal desta mudança expirar (só quando faltam menos de 30); null = não se aplica. */
-export function traceDaysLeft(c: Change): number | null {
+export function traceDaysLeft(c: Change, instance?: Partial<Record<string, number>>): number | null {
   const top = c.evidence[0];
   if (!top) return null;
-  const days = top.facts.map((f) => RETENTION_DAYS[f.source]).filter((x): x is number => !!x);
+  // A retenção lida da própria instância vale mais que a de fábrica: em produção ela costuma ser menor.
+  const days = top.facts.map((f) => instance?.[f.source] ?? RETENTION_DAYS[f.source]).filter((x): x is number => !!x);
   if (!days.length) return null;
   const age = (Date.now() - Date.parse(c.at.replace(' ', 'T') + 'Z')) / 864e5;
   const left = Math.floor(Math.min(...days) - age);
@@ -107,7 +139,7 @@ export function traceDaysLeft(c: Change): number | null {
 /** Regras ativas que gravam este campo com valores diferentes e podem rodar juntas. */
 export function conflictLines(r: Investigation): { a: string; b: string; win: string; overlap: string; aLink?: string; bLink?: string }[] {
   // Rótulos de valor só valem para o campo investigado (na varredura da tabela os campos são outros).
-  const rule = (x: NonNullable<Investigation['conflicts']>[number]['a'], field: string) => { const v = x.values[0] ?? ''; return fmt(P.cfRule, { name: x.name, kind: s.type[x.kind] ?? x.kind, order: x.kind === 'br_before' ? fmt(P.cfOrder, { n: x.order }) : '', value: (field === r.target.field ? valueLabel(r, v) : v) || P.empty }); };
+  const rule = (x: NonNullable<Investigation['conflicts']>[number]['a'], field: string) => { const v = x.values[0] ?? ''; return fmt(P.cfRule, { name: x.name, kind: s.type[x.kind] ?? x.kind, order: x.kind === 'br_before' ? fmt(P.cfOrder, { n: x.order }) : '', value: (field === r.target.field ? valueLabel(r, v) : v) || P.tlEmptyValue }); };
   return (r.conflicts ?? []).map((k) => ({
     a: rule(k.a, k.field), b: rule(k.b, k.field), overlap: P.cfOverlap[k.overlap] ?? k.overlap,
     win: k.winner ? fmt(P.cfWins, { name: (k.winner === 'a' ? k.a : k.b).name, why: P.cfWhy[k.why ?? ''] ?? '' }) : P.cfNoWinner,

@@ -106,18 +106,26 @@ export function receiverAt(m: string, at: number): string | undefined {
 }
 
 /**
- * Variáveis do script que são, com certeza, um GlideRecord de OUTRA tabela: só recebem `new GlideRecord('<tabela>')`
- * com tabela fora de `tables` (a tabela do registro e as tabelas-mãe). Gravar nelas não é gravar no registro atual:
- * numa regra de incident, `var gr = new GlideRecord('task_sla'); gr.setValue('state', 3)` saía como "grava state = 3"
- * (revisão de 06/12/2026).
+ * Variáveis do script que são, com certeza, OUTRO registro (não o `current`): só recebem `new GlideRecord('<tabela>')`
+ * e nunca são ligadas ao registro atual. Gravar nelas não é gravar no registro atual. Dois casos:
+ *  - tabela fora de `tables` (a tabela do registro e as tabelas-mãe): numa regra de incident,
+ *    `var gr = new GlideRecord('task_sla'); gr.setValue('state', 3)` saía como "grava state = 3" (revisão de 06/12/2026);
+ *  - a mesma tabela ou uma tabela-mãe, num script que tem o seu próprio `current` (regra de negócio, botão): a regra que
+ *    fecha os filhos (`new GlideRecord('incident')` + `addQuery('parent_incident', current.sys_id)` + `gr.state = 7`)
+ *    saía como "grava state = 7 neste registro" (revisão da 1.4.10). Este caso não depende de `tables`.
  *
- * Na dúvida a variável fica de fora, e a gravação continua contando: parâmetro de função, variável que também recebe
- * outra coisa, tabela que vem de uma variável, ou `gr.get(current.sys_id)` (reabre o próprio registro, como no F1-SEQ,
- * ainda que por uma tabela-filha que não conhecemos). Sem `tables`, nenhuma variável é descartada.
+ * Fica como o registro atual (a gravação continua contando) a variável que reabre o próprio registro:
+ * `gr.get(current.sys_id)`, `gr.get(id)` com `id` vindo do sys_id de `current`, ou `gr.addQuery('sys_id', current.sys_id)`
+ * (como no F1-SEQ, ainda que por uma tabela-filha que não conhecemos). `gr.get(current.parent)` abre o pai: é outro.
+ *
+ * Na dúvida a variável também fica: parâmetro de função, variável que também recebe outra coisa, tabela que vem de uma
+ * variável. E script sem `current` (job, script include): ali o GlideRecord da própria tabela é o jeito de gravar nos
+ * registros dela, e só o de outra tabela (com `tables`) é descartado.
  */
 export function foreignRecordVars(script: string, tables: string[] | undefined, m: string = mask(script)): Set<string> {
   const out = new Set<string>();
-  if (!tables?.length) return out;
+  const hasCurrent = /(?<![\w$.])current\b/.test(m);
+  if (!tables?.length && !hasCurrent) return out;
   const opened = new Map<string, { tables: Set<string>; count: number }>();
   // No texto original (o nome da tabela fica entre aspas), descartando o que estiver dentro de texto ou comentário.
   for (const g of script.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*new\s+(?:global\.)?GlideRecord(?:Secure)?\s*\(\s*(['"])([a-z0-9_]+)\2\s*\)/g)) {
@@ -129,20 +137,32 @@ export function foreignRecordVars(script: string, tables: string[] | undefined, 
   if (!opened.size) return out;
   const params = new Set<string>();
   for (const g of m.matchAll(/\b(?:function\b[^(]*|catch\s*)\(([^)]*)\)/g)) for (const p of (g[1] ?? '').split(',')) params.add(p.trim());
+  // Variáveis que guardam o sys_id do registro atual (`var id = current.sys_id;`): `gr.get(id)` reabre o próprio
+  // registro. `current.getValue(...)` entra na dúvida (na máscara não dá para ver qual campo é lido).
+  const fromCurrent = new Set<string>();
+  for (const g of m.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?!=)[^;\n]*(?<![\w$.])current\s*\.\s*(?:sys_id\b|getUniqueValue\s*\(|getValue\s*\()/g)) fromCurrent.add(g[1]!);
   for (const [name, o] of opened) {
-    if (params.has(name) || [...o.tables].some((t) => tables.includes(t))) continue;
+    if (params.has(name)) continue;
     const id = name.replace(/\$/g, '\\$');
     const assigned = (m.match(new RegExp(`(?<![\\w$.])${id}\\s*=(?!=)`, 'g')) ?? []).length;
     if (assigned !== o.count) continue;
-    if (new RegExp(`(?<![\\w$.])${id}\\s*\\.\\s*get\\s*\\([^)]*\\bcurrent\\b`).test(m)) continue;
-    out.add(name);
+    // Reabre o próprio registro: continua sendo o registro atual. Só pelo sys_id: `gr.get(current.parent)` abre o pai.
+    const own = String.raw`\bcurrent\s*\.\s*(?:sys_id\b|getUniqueValue\s*\(|getValue\s*\()`;
+    if (new RegExp(`(?<![\\w$.])${id}\\s*\\.\\s*get\\s*\\([^)]*${own}`).test(m)) continue;
+    const got = m.match(new RegExp(`(?<![\\w$.])${id}\\s*\\.\\s*get\\s*\\(\\s*([A-Za-z_$][\\w$]*)\\s*\\)`));
+    if (got && fromCurrent.has(got[1]!)) continue;
+    // addQuery('sys_id', current.sys_id): no texto original, porque o nome do campo fica entre aspas.
+    if (new RegExp(`(?<![\\w$.])${id}\\s*\\.\\s*addQuery\\s*\\(\\s*['"]sys_id['"]\\s*,[^)]*${own}`).test(script)) continue;
+    const otherTable = !!tables?.length && ![...o.tables].some((t) => tables.includes(t));
+    if (otherTable || hasCurrent) out.add(name);
   }
   return out;
 }
 
 /**
- * `tables`: a tabela do registro e as tabelas-mãe, quando quem chama sabe. Com elas, gravação num GlideRecord de outra
- * tabela não conta como gravação no registro atual (ver `foreignRecordVars`).
+ * `tables`: a tabela do registro e as tabelas-mãe, quando quem chama sabe. Gravação num GlideRecord que é outro registro
+ * (de outra tabela, ou da mesma tabela sem reabrir o `current`) não conta como gravação no registro atual (ver
+ * `foreignRecordVars`).
  */
 export function writesOf(script: string | undefined, field: string, tables?: string[]): WriteScan | undefined {
   if (!script) return undefined;

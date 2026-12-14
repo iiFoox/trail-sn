@@ -42,7 +42,8 @@ button, input, select { font: inherit; }
 .dot.none { background: #ff6b6b; box-shadow: 0 0 0 3px rgba(255,107,107,.2); }
 
 /* ----- layout ----- */
-.wrap { padding: 12px 14px 80px; }
+/* A gaveta "Investigar" é fixa no rodapé: o conteúdo reserva a altura real dela (--drawer-h, medida pelo painel), aberta ou fechada. */
+.wrap { padding: 12px 14px calc(var(--drawer-h, 44px) + 36px); }
 .popup .wrap { padding-bottom: 12px; }
 h1 { font-size: 15px; margin: 0 0 8px; }
 h2 { font-size: 11px; margin: 18px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; font-weight: 700; }
@@ -136,7 +137,8 @@ details.facts[open] summary::before { transform: rotate(90deg); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 /* ----- gaveta inferior (investigar outro campo) ----- */
-.drawer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -6px 20px rgba(3,45,66,.08); z-index: 6; }
+/* A gaveta nunca cobre o cabeçalho: em painel baixo ela rola por dentro. */
+.drawer { position: fixed; left: 0; right: 0; bottom: 0; max-height: calc(100vh - 56px); overflow-y: auto; background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -6px 20px rgba(3,45,66,.08); z-index: 6; }
 .drawer summary { list-style: none; cursor: pointer; padding: 10px 14px; display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--teal-2); }
 .drawer summary::-webkit-details-marker { display: none; }
 .drawer .body { padding: 0 14px 14px; }
@@ -165,6 +167,7 @@ table.simple th { color: var(--muted); font-weight: 700; font-size: 11px; text-t
 .state.ok, .state.empty { color: var(--ok); }
 .state.denied, .state.timeout { color: var(--bad); }
 .state.no_filter { color: var(--warn); }
+.state.expired { color: var(--warn); }
 
 /* ----- popup ----- */
 .popup body { width: 340px; }
@@ -1205,3 +1208,27 @@ button:focus-visible, summary:focus-visible, a:focus-visible, [role="button"]:fo
 /* Revisão 1.4.9: com sete abas a barra rola para o lado; o degradê na borda direita avisa que há mais abas. */
 .seg-tabs.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); }
 .tabkeep[hidden] { display: none; }
+
+/* Revisão 1.4.10 */
+/* Texto só para leitor de tela (começo e fim da análise). */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* Avisos sobre a análise num bloco só: uma linha de resumo, detalhes recolhidos. */
+details.notice.notes { padding: 0; }
+details.notice.notes > summary { display: flex; align-items: center; gap: 6px; padding: 8px 12px; }
+details.notice.notes > summary .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.notice.notes[open] > summary .grow { white-space: normal; }
+details.notice.notes .note-item { padding: 0 12px 9px 26px; }
+details.notice.notes .note-item .title { margin-bottom: 1px; }
+/* Aviso que fica até a pessoa fechar (permissão negada). */
+.notice.keep { display: flex; align-items: center; gap: 8px; }
+.notice.keep .grow { flex: 1; min-width: 0; }
+/* Motivo da recusa do atalho e a dica das teclas, na folha de Configurações. */
+.st-key-err { margin: 0 2px 4px; }
+.st-keys { margin: 8px 2px 0; line-height: 1.45; }
+/* Fontes negadas numa consulta sob demanda (mapa do campo, "E se?", varredura de conflitos). */
+.notice.denied-src { margin: 8px 14px; }
+/* Confirmação de desconectar (popup e opções). */
+.list li.wrap { flex-wrap: wrap; }
+.notice.confirm { margin-top: 10px; }
+.list li .notice.confirm { flex-basis: 100%; margin-top: 8px; }
+.notice.confirm .what { margin: 4px 0 8px; }

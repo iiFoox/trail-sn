@@ -10,13 +10,12 @@ import { recordLink } from '../shared/instances';
 import { send } from '../shared/messages';
 import { diffLines, looksLong } from '../shared/diff';
 import { DiffView } from '../shared/DiffView';
-import { conflictLines, factText, humanField, localizeTimes, traceTitle, valueLabel, when } from '../sidepanel/Result';
+import { conflictLines, factText, humanField, locale, localizeTimes, stamp, traceTitle, tzLabel, valueLabel, when } from '../sidepanel/format';
 import { plainSummary } from '../sidepanel/export';
 
 document.documentElement.dataset.theme = 'light'; // papel é sempre claro
 const s = t(getPrefs().lang);
 const P = s.p;
-const locale = getPrefs().lang === 'en' ? 'en-US' : 'pt-BR';
 document.documentElement.lang = locale;
 document.title = s.reportTitle;
 import { setDisplayTimeZone } from '../shared/tz';
@@ -25,6 +24,22 @@ import { et, gapLabel } from '../shared/engineText';
 let printed = false;
 
 type Payload = { r: Investigation; sel: number; origin: string; tz?: string };
+
+/**
+ * O que veio do armazenamento serve para montar o relatório? A chave vem da URL e o conteúdo pode ter expirado, sido
+ * trocado ou vir de uma versão antiga: sem conferir, a página quebrava em branco em vez de avisar.
+ */
+function validPayload(p: unknown): p is Payload {
+  const x = p as Partial<Payload> | null | undefined;
+  const r = x?.r as Partial<Investigation> | undefined;
+  if (!x || typeof x !== 'object' || !r || typeof r !== 'object' || typeof x.origin !== 'string') return false;
+  try { if (!/^https?:$/.test(new URL(x.origin).protocol)) return false; } catch { return false; }
+  const tg = r.target as Partial<Investigation['target']> | undefined;
+  if (!tg || typeof tg.table !== 'string' || typeof tg.sysId !== 'string' || typeof tg.field !== 'string') return false;
+  if (!Array.isArray(r.changes) || !r.changes.length || !Array.isArray(r.gaps)) return false;
+  return r.changes.every((c) => !!c && typeof c.at === 'string' && Array.isArray(c.evidence) && Array.isArray(c.notes)
+    && c.evidence.every((e) => !!e && !!e.artifact && Array.isArray(e.facts) && Array.isArray(e.gaps)));
+}
 
 const gradeClass = (g: string) => (g === 'confirmed' ? 'hi' : g === 'probable' ? 'md' : 'lo');
 
@@ -43,10 +58,11 @@ function Report() {
   useEffect(() => {
     const k = new URLSearchParams(location.search).get('k') ?? '';
     void chrome.storage.session.get(k).then(async (o) => {
-      const p = o[k] as Payload | undefined;
-      setDisplayTimeZone(p?.tz);
+      const raw: unknown = k ? o[k] : undefined;
+      if (!validPayload(raw)) { setGone(true); return; }
+      const p = raw;
+      setDisplayTimeZone(typeof p.tz === 'string' ? p.tz : undefined);
       setD(p);
-      if (!p) { setGone(true); return; }
       document.title = `Trail · ${p.r.target.display} · ${humanField(p.r.target.field)}`;
       // Histórico do registro: tenta por alguns segundos; se não vier, o relatório sai sem ele.
       const hist = await Promise.race([
@@ -74,7 +90,9 @@ function Report() {
   const field = humanField(r.target.field);
   const top = c.evidence[0];
   const day = c.at.slice(0, 10);
-  const generated = new Date().toLocaleString(locale);
+  const generated = stamp(new Date());
+  // O PDF sai do painel: diz em que fuso os horários estão (o do usuário no ServiceNow, o mesmo do formulário).
+  const zone = tzLabel(new Date(c.at.replace(' ', 'T') + 'Z'));
   const long = looksLong(c.oldValue, c.newValue);
   const dstat = diffLines(c.oldValue, c.newValue);
   const pct = top ? Math.max(4, Math.min(100, top.score)) : 0;
@@ -96,6 +114,7 @@ function Report() {
           <div><dt>{P.rpRecord}</dt><dd><code>{r.target.table}</code></dd></div>
           <div><dt>{P.rpInstance}</dt><dd>{new URL(origin).host}</dd></div>
           <div><dt>{P.rpGenerated}</dt><dd>{generated}</dd></div>
+          <div><dt>{P.rpTz}</dt><dd>{zone}</dd></div>
         </dl>
       </header>
 
@@ -113,7 +132,7 @@ function Report() {
             <span class="lbl">{P.rpVerdict}</span>
             <div class="row"><span class="ic">{typeGlyph[top.type]}</span>
               <div class="grow"><b>{et(top.artifact.name)}</b><div class="sub">{s.type[top.type]}</div>
-                {top.artifact.sysId && top.artifact.table && <a class="lnk" href={recordLink(origin, top.artifact.table, top.artifact.sysId)}>{P.rpOpen} ↗</a>}</div>
+                {top.artifact.sysId && top.artifact.table && <a class="lnk" href={recordLink(origin, top.artifact.table, top.artifact.sysId)} target="_blank" rel="noopener noreferrer">{P.rpOpen} ↗</a>}</div>
             </div>
             <div class={`gauge ${gradeClass(top.grade)}`}>
               <div class="track"><i style={`width:${pct}%`} /><span class="t70" /><span class="t40" /></div>
@@ -226,7 +245,7 @@ function Report() {
       <section class="blk method">
         <h2>{P.rpMethod}</h2>
         <p>{P.rpMethodText}</p>
-        <p class="sub">{P.rpFooter.replace('{when}', generated)}</p>
+        <p class="sub">{P.rpFooter.replace('{when}', generated)} {P.rpTz}: {zone}.</p>
       </section>
     </main>
   );

@@ -17,7 +17,7 @@ import type { QueryRequest, QueryResult, RestClient } from './client/RestClient'
 import { fieldRules } from './fieldDeps';
 import { fieldStates } from './fieldState';
 import { SharedClient } from './sharedClient';
-import type { AccessState, Row } from './types';
+import { unanswered, type AccessState, type Row } from './types';
 import { conditionFields, humanQuery, safeValue } from './util';
 import { resolveDisplay } from './display';
 
@@ -97,8 +97,12 @@ export interface RuleComparison {
   a?: RuleSnapshot;
   b?: RuleSnapshot;
   diffs: FieldDiff[];
-  /** status 'unknown': qual lado não deu para ler e por quê. */
-  unknown?: { side: CompareSide; reason: 'denied' | 'slow' };
+  /**
+   * status 'unknown': qual lado não deu para ler e por quê. `unchecked`: a tabela é legível, mas não deu para procurar
+   * este artefato pelo nome do outro lado (nome com `^`, que não cabe num filtro, ou busca que bateu no limite da
+   * consulta); não se afirma "só existe de um lado".
+   */
+  unknown?: { side: CompareSide; reason: 'denied' | 'slow' | 'unchecked' };
   /** Para 'different': o lado atualizado por último ('same' = mesma data). */
   newer?: CompareSide | 'same';
   versions?: { a?: VersionInfo; b?: VersionInfo };
@@ -295,8 +299,17 @@ const normCond = (c: string | undefined) => (c ?? '').trim().replace(/\^EQ$/, ''
 const normAttrs = (s: string | undefined) => (s ?? '').split(',').map((x) => x.trim()).filter(Boolean).sort().join(',');
 /** Opções (sys_choice) lidas por lado; no limite, a comparação das opções fica como "não sei". */
 const CHOICE_LIMIT = 1000;
+/**
+ * Busca pelo nome do outro lado: nomes por consulta (cada um vira um termo `nome=...` na URL; 20 nomes longos ainda
+ * cabem com folga) e linhas por consulta. Lote no limite: os nomes dele sem par ficam como "não sei".
+ */
+const NAME_BATCH = 20;
+const NAME_LIMIT = 200;
+/** Nomes por consulta de versões (`nameIN...`; cada nome é tabela + sys_id, uns 45 caracteres). */
+const VERSION_BATCH = 40;
 const readable = (a: AccessState | undefined) => a === 'ok' || a === 'empty';
-const blindReason = (a: AccessState | undefined): 'denied' | 'slow' => (a === 'timeout' || a === 'unknown' ? 'slow' : 'denied');
+/** Sessão expirada (401) conta como "não respondeu": não é falta de permissão. */
+const blindReason = (a: AccessState | undefined): 'denied' | 'slow' => (unanswered(a) ? 'slow' : 'denied');
 
 // ---------------------------------------------------------------- leitura de um lado
 
@@ -407,7 +420,7 @@ export async function compareInstances(
   };
   const nameOf = (art: string, r: Row) => (art === 'sys_dictionary_override' ? `${r.name ?? '?'}.${r.element ?? '?'}` : r[ART_SPECS[art]!.name] ?? '');
 
-  type Entity = { art: string; nomA?: Nominee; nomB?: Nominee; rowA?: Row; rowB?: Row; matchedBy?: 'sys_id' | 'name' };
+  type Entity = { art: string; nomA?: Nominee; nomB?: Nominee; rowA?: Row; rowB?: Row; matchedBy?: 'sys_id' | 'name'; /** Lado onde não deu para procurar pelo nome. */ unchecked?: CompareSide };
   const entities: Entity[] = [];
   await Promise.all([...byArt].map(async ([art, set]) => {
     const spec = ART_SPECS[art]!;
@@ -427,17 +440,30 @@ export async function compareInstances(
       const nm = (e: Entity) => { const r = from === 'a' ? e.rowA : e.rowB; const n = from === 'a' ? e.nomA : e.nomB; return r ? nameOf(art, r) : n?.name ?? ''; };
       const onOf = (e: Entity) => { const r = from === 'a' ? e.rowA : e.rowB; const n = from === 'a' ? e.nomA : e.nomB; return (spec.on && r?.[spec.on]) || n?.on || ''; };
       // A vírgula pode ficar (a comparação é por igualdade, sem lista IN); ^, quebra de linha e "javascript:" não.
-      const names = [...new Set(lonely.map(nm).filter((x) => x && safeValue(x.replace(/,/g, ''))))];
+      const queryable = (x: string) => !!x && safeValue(x.replace(/,/g, ''));
+      // Nome que não cabe num filtro: não foi procurado do outro lado, então não se afirma "só existe deste lado".
+      for (const e of lonely) if (nm(e) && !queryable(nm(e))) e.unchecked = to;
+      const names = [...new Set(lonely.map(nm).filter(queryable))];
       if (!names.length) continue;
-      let query: string;
-      if (art === 'sys_dictionary_override') query = `name${inT}^element=${field}`;
-      else query = `${spec.on ? `${spec.on}${inT}^` : ''}${names.map((x, i) => `${i ? 'OR' : ''}${spec.name}=${x}`).join('^')}`;
-      const cands = await q(to, art, query, detailFields(spec), 200);
+      // Em lotes: antes ia tudo num OR só (a URL estourava com muitas regras) e com um limite só para todos os nomes.
+      const cands: Row[] = [];
+      const cut = new Set<string>();
+      const batches: string[][] = [];
+      if (art === 'sys_dictionary_override') batches.push(names);
+      else for (let i = 0; i < names.length; i += NAME_BATCH) batches.push(names.slice(i, i + NAME_BATCH));
+      for (const chunk of batches) {
+        const query = art === 'sys_dictionary_override' ? `name${inT}^element=${field}`
+          : `${spec.on ? `${spec.on}${inT}^` : ''}${chunk.map((x, i) => `${i ? 'OR' : ''}${spec.name}=${x}`).join('^')}`;
+        const rows = await q(to, art, query, detailFields(spec), NAME_LIMIT);
+        cands.push(...rows);
+        // No limite: pode haver linha destes nomes que não veio. Quem ficar sem par vira "não sei".
+        if (rows.length >= NAME_LIMIT) for (const x of chunk) cut.add(x);
+      }
       const taken = new Set(list.filter((e) => has(e, from) && has(e, to)).map((e) => (to === 'a' ? e.rowA?.sys_id : e.rowB?.sys_id)).filter(Boolean) as string[]);
       for (const e of lonely) {
         const pool = cands.filter((r) => !taken.has(r.sys_id ?? '') && nameOf(art, r) === nm(e) && (!spec.on || !onOf(e) || r[spec.on] === onOf(e)));
         const pick = pool.find((r) => r.active !== 'false') ?? pool[0];
-        if (!pick) continue;
+        if (!pick) { if (cut.has(nm(e))) e.unchecked = to; continue; }
         taken.add(pick.sys_id ?? '');
         // Se o par já é uma entidade do outro lado (indicada lá), junta as duas.
         const twinIdx = list.findIndex((x) => x !== e && (to === 'a' ? x.rowA?.sys_id ?? x.nomA?.sysId : x.rowB?.sys_id ?? x.nomB?.sysId) === pick.sys_id && !has(x, from));
@@ -508,8 +534,9 @@ export async function compareInstances(
     }
     const inA = !!(e.rowA || e.nomA), inB = !!(e.rowB || e.nomB);
     // Do lado que falta, só concluímos "não existe" se a sessão leu a tabela do artefato.
-    if (inA && !inB) return readable(accB) ? { ...base, status: 'only_a' } : { ...base, status: 'unknown', unknown: { side: 'b', reason: blindReason(accB) } };
-    if (inB && !inA) return readable(accA) ? { ...base, status: 'only_b' } : { ...base, status: 'unknown', unknown: { side: 'a', reason: blindReason(accA) } };
+    // Também não quando a busca pelo nome não pôde ser feita (nome com ^) ou veio cortada pelo limite.
+    if (inA && !inB) return !readable(accB) ? { ...base, status: 'unknown', unknown: { side: 'b', reason: blindReason(accB) } } : e.unchecked === 'b' ? { ...base, status: 'unknown', unknown: { side: 'b', reason: 'unchecked' } } : { ...base, status: 'only_a' };
+    if (inB && !inA) return !readable(accA) ? { ...base, status: 'unknown', unknown: { side: 'a', reason: blindReason(accA) } } : e.unchecked === 'a' ? { ...base, status: 'unknown', unknown: { side: 'a', reason: 'unchecked' } } : { ...base, status: 'only_b' };
     // Indicado pelos dois lados, mas um deles não releu o artefato: não dá para comparar o conteúdo.
     const side: CompareSide = !e.rowA ? 'a' : 'b';
     return { ...base, status: 'unknown', unknown: { side, reason: blindReason(side === 'a' ? accA : accB) } };
@@ -535,7 +562,7 @@ export async function compareInstances(
   const dictState = async (s: CompareSide, row: Row | undefined, other: Row | undefined): Promise<'ok' | 'missing' | 'hidden' | 'denied' | 'slow'> => {
     const acc = S[s].sc.access.sys_dictionary;
     if (row) return 'ok';
-    if (acc === 'timeout' || acc === 'unknown') return 'slow';
+    if (unanswered(acc)) return 'slow';
     if (!readable(acc)) return 'denied';
     const probe = await q(s, 'sys_dictionary', `name${inT}`, ['sys_id'], 1);
     const seesDict = probe.length > 0 || (await q(s, 'sys_dictionary', '', ['sys_id'], 1)).length > 0;
@@ -720,14 +747,22 @@ async function readVersions(sc: SharedClient, names: string[]): Promise<Map<stri
   const out = new Map<string, VersionInfo>();
   const uniq = [...new Set(names)].filter((n) => /^[a-z0-9_]+$/.test(n));
   if (!uniq.length) return out;
-  const xml = (await sc.query({ table: 'sys_update_xml', query: `nameIN${uniq.join(',')}^ORDERBYDESCsys_updated_on`, fields: ['name', 'update_set.name', 'sys_updated_on', 'sys_updated_by'], limit: 100 })).rows;
+  // Em lotes (antes ia tudo num `nameIN` só, com um limite de 100 linhas para todos os nomes: com muitas diferenças, as
+  // versões de parte delas nem vinham). Cada lote vem das mais recentes para as mais antigas, então a primeira linha de
+  // cada nome é a última versão dele; o nome que o limite deixou de fora cai na busca seguinte (sys_update_version).
+  const batched = async (names: string[], req: (chunk: string[]) => QueryRequest): Promise<Row[]> => {
+    const rows: Row[] = [];
+    for (let i = 0; i < names.length; i += VERSION_BATCH) rows.push(...(await sc.query(req(names.slice(i, i + VERSION_BATCH)))).rows);
+    return rows;
+  };
+  const xml = await batched(uniq, (chunk) => ({ table: 'sys_update_xml', query: `nameIN${chunk.join(',')}^ORDERBYDESCsys_updated_on`, fields: ['name', 'update_set.name', 'sys_updated_on', 'sys_updated_by'], limit: 100 }));
   for (const r of [...xml].sort((x, y) => (y.sys_updated_on ?? '').localeCompare(x.sys_updated_on ?? ''))) {
     if (!r.name || out.has(r.name)) continue;
     out.set(r.name, { name: r.name, ...(r['update_set.name'] ? { updateSet: r['update_set.name'] } : {}), ...(r.sys_updated_on ? { at: r.sys_updated_on } : {}), ...(r.sys_updated_by ? { by: r.sys_updated_by } : {}), from: 'sys_update_xml' });
   }
   const rest = uniq.filter((n) => !out.has(n));
   if (!rest.length) return out;
-  const vers = (await sc.query({ table: 'sys_update_version', query: `nameIN${rest.join(',')}^state=current`, fields: ['name', 'source_table', 'source', 'sys_recorded_at', 'sys_created_on', 'sys_created_by'], limit: 100 })).rows;
+  const vers = await batched(rest, (chunk) => ({ table: 'sys_update_version', query: `nameIN${chunk.join(',')}^state=current`, fields: ['name', 'source_table', 'source', 'sys_recorded_at', 'sys_created_on', 'sys_created_by'], limit: 100 }));
   const setIds = [...new Set(vers.filter((v) => v.source_table === 'sys_update_set' && v.source).map((v) => v.source!))];
   const sets = setIds.length ? (await sc.query({ table: 'sys_update_set', query: `sys_idIN${setIds.join(',')}`, fields: ['sys_id', 'name'], limit: setIds.length })).rows : [];
   const setName = new Map(sets.map((s) => [s.sys_id ?? '', s.name ?? '']));

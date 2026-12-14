@@ -10,6 +10,14 @@ import { defineConfig } from 'vite';
  */
 const buildId = `${Date.now()}-${randomUUID()}`;
 
+/**
+ * Mapas de código: o pacote publicado vai sem os .map (tools/atualizar-extensao.sh não os copia), então o build normal
+ * usa 'hidden': o mapa é gerado em dist, mas o .js não leva o comentário sourceMappingURL apontando para um arquivo
+ * que não existe no pacote. No desenvolvimento (`npm run dev`, que roda com --watch, ou TRAIL_MAPS=1) o comentário
+ * entra e o DevTools carrega o mapa sozinho.
+ */
+const linkedMaps = process.argv.includes('--watch') || process.argv.includes('-w') || process.env.TRAIL_MAPS === '1';
+
 export default defineConfig({
   plugins: [preact(), {
     name: 'trail-build-id',
@@ -22,7 +30,7 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    sourcemap: true,
+    sourcemap: linkedMaps ? true : 'hidden',
     target: 'chrome120',
     modulePreload: false,
     rollupOptions: {

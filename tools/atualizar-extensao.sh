@@ -9,6 +9,8 @@ DIST="$ROOT/extension/dist"; OUT="${TRAIL_EXT_DIR:-$(dirname "$ROOT")/trail-exte
 VER=$(grep -o '"version": *"[^"]*"' "$DIST/manifest.json" | grep -o '[0-9][0-9.]*')
 mkdir -p "$OUT"; find "$OUT" -mindepth 1 -delete
 (cd "$DIST" && find . -type f ! -name '*.map' ! -name 'build.txt' | while read -r f; do mkdir -p "$OUT/$(dirname "$f")"; cp "$f" "$OUT/$f"; done)
+# Build feito com os mapas ligados (npm run dev, TRAIL_MAPS=1): a referência ao .map, que não vai no pacote, sai dos .js e .css.
+find "$OUT" -type f \( -name '*.js' -o -name '*.css' \) -exec sed -i -e '/^\/\/# sourceMappingURL=.*\.map$/d' -e '/^\/\*# sourceMappingURL=.*\.map \*\/$/d' {} +
 # Publica o ID por último: o worker só recarrega quando todos os arquivos novos já foram copiados.
 cp "$DIST/build.txt" "$OUT/build.txt.tmp"; mv -f "$OUT/build.txt.tmp" "$OUT/build.txt"
 ZIP="$(dirname "$ROOT")/trail-edge-$VER.zip"; rm -f "$ZIP"

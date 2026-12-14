@@ -461,6 +461,28 @@ export function setFloatTheme(theme: 'dark' | 'light'): void {
   st.theme = theme;
   st.pane.classList.toggle('dark', theme === 'dark');
   st.pane.classList.toggle('light', theme === 'light');
+  // Painel ainda sem iframe (minimizado desde que a página abriu): quando for criado, já nasce com o tema de agora.
+  if (!st.root.querySelector('iframe')) st.src = frameSrc(st.tabId, theme);
+}
+
+function frameSrc(tabId: number, theme: 'dark' | 'light'): string {
+  return chrome.runtime.getURL(`src/sidepanel/index.html?float=1&tab=${tabId}&theme=${theme}`);
+}
+
+/**
+ * Põe o iframe do painel na moldura. Só quando o painel vai aparecer: com ele minimizado na bolinha, cada página
+ * aberta na instância carregava o painel inteiro (página da extensão, scripts, leitura do estado) sem ninguém ver.
+ */
+function mountFrame(s: State): void {
+  if (s.root.querySelector('iframe')) return;
+  const frame = document.createElement('iframe');
+  frame.src = s.src;
+  frame.title = 'Trail';
+  frame.allow = 'clipboard-write';
+  s.root.querySelector('.body')!.appendChild(frame);
+  // Instância que bloqueia o iframe da extensão (política de segurança): cai para a janela separada.
+  // Fecha gravando o estado: sem isso o painel "aberto" voltava a tentar (e a abrir a janela) a cada página.
+  setTimeout(() => { if (st === s && !s.ready) { closeFloat(); chrome.runtime.sendMessage({ type: 'open-panel', mode: 'window' }).catch(() => undefined); } }, 6000);
 }
 
 export function isFloatOpen(): boolean { return !!st; }
@@ -474,8 +496,8 @@ export function openFloat(tabId: number, opts: { theme?: 'dark' | 'light'; minim
   host.id = HOST_ID;
   if (!motionOn) host.dataset.motion = 'off';
   const root = host.attachShadow({ mode: 'open' });
-  const src = chrome.runtime.getURL(`src/sidepanel/index.html?float=1&tab=${tabId}&theme=${theme}`);
-  root.innerHTML = `<style>${CSS}</style><div class="snap"></div><div class="pane ${theme}" role="complementary" aria-label="Trail">${RZ}<button class="tab" type="button">${CHEVRON}</button><div class="body"><iframe src="${src}" title="Trail" allow="clipboard-write"></iframe></div></div>`;
+  const src = frameSrc(tabId, theme);
+  root.innerHTML = `<style>${CSS}</style><div class="snap"></div><div class="pane ${theme}" role="complementary" aria-label="Trail">${RZ}<button class="tab" type="button">${CHEVRON}</button><div class="body"></div></div>`;
   document.documentElement.appendChild(host);
   const pane = root.querySelector<HTMLElement>('.pane')!;
   st = { host, root, pane, tabId, dock: 'right', w: W, ready: false, src, theme };
@@ -483,13 +505,11 @@ export function openFloat(tabId: number, opts: { theme?: 'dark' | 'light'; minim
   // Onde a pessoa deixou da última vez; sem nada guardado (ou ainda lendo), o padrão: encostado na direita.
   if (geom) applyGeom(st, geom); else { place(st); loadGeom(); }
   save(true);
-  // Instância que bloqueia o iframe da extensão (política de segurança): cai para a janela separada.
-  const s0 = st;
-  // Fecha gravando o estado: sem isso o painel "aberto" voltava a tentar (e a abrir a janela) a cada página.
-  setTimeout(() => { if (st === s0 && !s0.ready) { closeFloat(); chrome.runtime.sendMessage({ type: 'open-panel', mode: 'window' }).catch(() => undefined); } }, 6000);
   wireResize(st);
   wireTab(st);
+  // Voltando minimizado (página recarregada com o painel na bolinha): o iframe só é criado quando a pessoa restaurar.
   if (opts.minimized) minimize(true);
+  if (st && !minimized) mountFrame(st);
 }
 
 export function toggleFloat(tabId: number, theme?: 'dark' | 'light'): void {
@@ -532,6 +552,7 @@ function restore(): void {
   if (!s) return;
   minimized = false;
   hideBubble();
+  mountFrame(s);
   s.pane.style.display = '';
   s.pane.style.animation = 'none'; void s.pane.offsetWidth; s.pane.style.animation = '';
   place(s);

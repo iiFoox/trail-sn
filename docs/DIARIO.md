@@ -10,6 +10,20 @@ Convenções:
 
 ---
 
+## 2026-12-14 — 1.4.10: o que sobrou da revisão da 1.4.8, achado por achado (Claude)
+
+Os cerca de 120 achados de `Trail-1.4.8-revisao.md` foram conferidos contra o código e o que estava aberto ou pela metade foi corrigido na branch `fix/1.4.10-revisao` (sem commit e sem push até o dono pedir).
+
+- **Motor:** tempo de salvamento filtra pelo registro e só conta `JOB: ASYNC:` que é regra assíncrona da hierarquia; flows com `VALCHANGES`/`CHANGESFROM` entram na prévia; regras negadas viram `denied` em mapa, prévia e conflitos; estado novo `expired` para 401 (nunca guardado); CSV não põe apóstrofo em número negativo; linha do tempo filtra por registro e avisa corte; `GlideRecord` da mesma hierarquia que não reabre o registro não conta como escrita; buscas por nome em lotes; a repetição de 429 solta a vaga; o cliente falso ordena e recusa operador desconhecido.
+- **Worker e página:** instância sem permissão de host deixa de contar como conectada; cache de sessão com cota tratada; id do content script sem colisão (`trail2-`); menu do ícone no idioma do Trail; confirmação ao desconectar; varreduras repetidas no Workspace; `page.js` com troca de versão; domínio próprio recusa IP e porta; pedidos só de origem conectada (a exceção de `localhost` saiu); `sourcemap: hidden`; tecla do atalho para Mac no manifest.
+- **Painel:** uma implementação só de datas, com ano (a correção da 1.4.9 estava em código que ninguém importava); fuso no PDF e no CSV; avisos num bloco só, com nome amigável das fontes; setas só na barra de abas e na lista do Histórico; Esc em campo de texto não fecha o painel; captura de atalho recusa combinações reservadas e AltGr; foco preso nos diálogos; a gaveta "Investigar" reserva a própria altura e não cobre o cabeçalho; textos e plurais.
+- **Verificação:** typecheck, 1307 testes, build e as 12 suítes e2e passando. `tests/e2e/settings.mjs` foi ajustado (rótulo "Abrir o painel em" e atalho de teste Ctrl+Alt+Shift+K, porque Ctrl+Alt sozinho agora é recusado como AltGr).
+- **Pacotes:** `docs/store/packages/trail-chrome-1.4.10.zip` e `trail-extensao-1.4.10.zip`; ficha da loja com as notas da 1.4.10. A pasta carregada no navegador do dono (`../trail-extensao`) não foi atualizada.
+
+**Em aberto:** nada disso foi exercitado numa instância nem no navegador de verdade. Falta a bateria do PDI (a mudança de quem conta como escrita no registro também pontua a investigação) e a conferência manual: atualização da 1.4.9 para a 1.4.10 com abas abertas, retirar a permissão da instância, painel minimizado, Workspace lento, AltGr em teclado ABNT2, PDF e CSV. Não feitos de propósito: nonce nos eventos entre página e extensão (S2) e desabilitar "Abrir painel" fora do ServiceNow (U8). Site e demonstrações continuam na 1.4.9.
+
+---
+
 ## 2026-12-08 — Site: demonstrações na 1.4.9, respiro e versão enxuta para celular e tablet (Claude)
 
 A pedido do dono ("olha esse espaçamento gigante"; "mais clean e melhor pra celular e tablets, no celular parece ter bastante informação"). Tudo na `fix/1.4.9-revisao`; **nada foi para a `master`**, que é o que a Vercel publica (o dono usa a `master` como produção e as branches como desenvolvimento). A branch foi enviada ao GitHub em 08/12.

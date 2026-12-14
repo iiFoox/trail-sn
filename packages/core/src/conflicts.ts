@@ -176,14 +176,15 @@ export function findConflicts(field: string, brs: Row[], clientScripts: Row[], r
 
 /**
  * Campos que um script grava com nome fixo (`current.x =`, `setValue('x'`, template `x=v`).
- * `tables` (a tabela do registro e as tabelas-mãe), quando quem chama sabe: `gr.setValue('x', ...)` num GlideRecord de
- * outra tabela não entra (ver `foreignRecordVars`).
+ * `gr.setValue('x', ...)` num GlideRecord que é outro registro não entra (ver `foreignRecordVars`); `tables` (a tabela
+ * do registro e as tabelas-mãe), quando quem chama sabe, deixa reconhecer o GlideRecord de outra tabela também em
+ * script sem `current`.
  */
 export function writtenFields(script: string | undefined, template?: string, tables?: string[]): string[] {
   const out = new Set<string>();
   for (const m of (script ?? '').matchAll(/\bcurrent\.([a-z][a-z0-9_]*)\s*=(?!=)/g)) out.add(m[1]!);
-  const masked = tables?.length && script ? mask(script) : '';
-  const foreign = masked ? foreignRecordVars(script!, tables, masked) : undefined;
+  const masked = script ? mask(script) : '';
+  const foreign = script ? foreignRecordVars(script, tables, masked) : undefined;
   for (const m of (script ?? '').matchAll(/\.setValue\(\s*['"]([a-z][a-z0-9_]*)['"]\s*,/g)) {
     if (foreign?.size && foreign.has(receiverAt(masked, m.index) ?? '')) continue;
     out.add(m[1]!);
@@ -196,6 +197,11 @@ export interface TableConflictScan {
   table: string; tables: string[]; rules: number; clientScripts: number; fields: number; conflicts: RuleConflict[];
   /** Fontes que não responderam (prazo, 5xx, página de login): a varredura pode estar incompleta. */
   missing?: string[];
+  /**
+   * Fontes que recusaram a leitura (403 ou filtro barrado): sem `sys_script` ou `sys_script_client`, "nenhum conflito"
+   * quer dizer "não deu para ver as regras", e a tela diz isso em vez de "nenhum".
+   */
+  denied?: string[];
   timing: { totalMs: number; calls: number };
 }
 
@@ -238,5 +244,5 @@ export async function scanTableConflicts(client: { query: (r: { table: string; q
   for (const [f, s] of byField) if (s.brs.length + s.cs.length > 1) conflicts.push(...findConflicts(f, s.brs, s.cs, {}, 50));
   const w = { always: 0, now: 1, possible: 2 };
   conflicts.sort((a, b) => w[a.overlap] - w[b.overlap] || a.field.localeCompare(b.field));
-  return { table, tables, rules: brs.length, clientScripts: cs.length, fields: byField.size, conflicts, ...(fails.missing().length ? { missing: fails.missing() } : {}), timing:{ totalMs: Date.now() - started, calls: client.calls - calls0 } };
+  return { table, tables, rules: brs.length, clientScripts: cs.length, fields: byField.size, conflicts, ...(fails.missing().length ? { missing: fails.missing() } : {}), ...(fails.denied().length ? { denied: fails.denied() } : {}), timing: { totalMs: Date.now() - started, calls: client.calls - calls0 } };
 }

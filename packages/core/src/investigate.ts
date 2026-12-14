@@ -21,6 +21,7 @@ import {
   type Row,
   type Target,
   type TraceItem,
+  unanswered,
 } from './types';
 import { isSaveButton } from './signatures/uiAction';
 import { formSubmitOf } from './signatures/sameTransaction';
@@ -42,6 +43,9 @@ const TX_USER_LIMIT = 100;
 const TX_USERS_MAX = 3;
 /** Regras de negócio ativas lidas da hierarquia da tabela (as da pseudo-tabela `global` vão em consulta à parte). */
 const RULES_LIMIT = 500;
+/** Script includes chamados pelas regras: nomes por consulta (`nameIN...`) e linhas por consulta. */
+const SI_BATCH = 50;
+const SI_LIMIT = 200;
 /** Linhas de auditoria lidas por registro (as mais recentes). Acima disso o resultado avisa que a auditoria veio cortada. */
 const AUDIT_LIMIT = 1000;
 /** Quanto antes do processamento um evento pode ter sido criado (agendado) e ainda entrar na busca. */
@@ -84,10 +88,12 @@ export async function investigate(
     const r = await timedQuery(client, req, opts.sourceTimeoutMs);
     const prev = access[tag];
     if (!prev || prev === 'empty' || prev === 'unknown' || (prev === 'timeout' && r.access !== 'timeout')) access[tag] = r.access;
+    // Sessão expirada (401) numa consulta à fonte fica como o estado dela, mesmo que outra consulta tenha respondido antes.
+    if (r.access === 'expired' && prev !== 'denied' && prev !== 'no_filter') access[tag] = 'expired';
     // Falha por consulta: a janela que respondeu não apaga a que não respondeu (no PDI, syslog_transaction de uma janela
     // estourou, a outra respondeu, e a fonte saía "ok" com a prova rebaixada). A mesma consulta repetida com sucesso sai.
     const key = `${table}|${query}|${fields.join(',')}|${limit}`;
-    if (r.access === 'timeout' || r.access === 'unknown') failed.set(key, tag); else failed.delete(key);
+    if (unanswered(r.access)) failed.set(key, tag); else failed.delete(key);
     return r;
   };
   const failed = new Map<string, string>();
@@ -98,7 +104,7 @@ export async function investigate(
   // automação que não respondeu (prazo, 5xx) entra: no PDI, data lookups em 500 passavam calados.
   const quiet = async (table: string, query: string, fields: string[], limit = 100): Promise<Row[]> => {
     const r = await timedQuery(client, { table, query, fields, limit }, opts.sourceTimeoutMs);
-    if (AUTOMATION_SOURCES.includes(table) && (r.access === 'timeout' || r.access === 'unknown')) failed.set(`${table}|${query}|${fields.join(',')}|${limit}`, table);
+    if (AUTOMATION_SOURCES.includes(table) && unanswered(r.access)) failed.set(`${table}|${query}|${fields.join(',')}|${limit}`, table);
     return r.rows;
   };
 
@@ -295,7 +301,7 @@ export async function investigate(
   };
   // Auditoria que não respondeu (prazo ou 500; não negada): o histórico entra no lugar, mas não mostra tudo o que as regras gravaram.
   // Na matriz de falhas (27/10/2026), com o ui/meta de sys_audit em 500, a BR assíncrona sumia e a pessoa saía confirmada.
-  const auditTimedOut = access.sys_audit === 'timeout' || access.sys_audit === 'unknown';
+  const auditTimedOut = unanswered(access.sys_audit);
   // Auditoria que não respondeu (no PDI, o 500 ao acaso na conferência do ui/meta) também tenta o histórico: é a
   // mesma informação, e sem ele a tela ficava só com "auditoria lenta" (bloco C, 24/10/2026: 6 de 300 para itil).
   if ((access.sys_audit === 'denied' || auditTimedOut) && client.history) {
@@ -814,9 +820,9 @@ export async function investigate(
 
   // Fonte com alguma consulta sem resposta (prazo, 500, página de login) vira lenta, mesmo que outra consulta a ela tenha
   // respondido: antes, um 500 ('unknown') ou uma janela perdida passava calado e a perícia saía incompleta.
-  for (const tag of new Set(failed.values())) if (access[tag] !== 'denied' && access[tag] !== 'no_filter') access[tag] = 'timeout';
+  for (const tag of new Set(failed.values())) if (access[tag] !== 'denied' && access[tag] !== 'no_filter' && access[tag] !== 'expired') access[tag] = 'timeout';
   const gaps = Object.entries(access)
-    .filter(([k, s]) => (s === 'denied' || s === 'timeout' || s === 'no_filter') && !(k === 'sys_audit' && auditFrom === 'history' && !auditTimedOut))
+    .filter(([k, s]) => (s === 'denied' || s === 'timeout' || s === 'no_filter' || s === 'expired') && !(k === 'sys_audit' && auditFrom === 'history' && !auditTimedOut))
     .map(([k, s]) => `${k}: ${s}`);
   if (historyUnavailable) gaps.push('list_history: unavailable');
   for (const g of txGaps) gaps.push(`reconstrução: ${g}`);
@@ -862,7 +868,7 @@ export async function investigate(
       // Com a pseudo-tabela global: as regras dela também estão no cache.
       const r = await timedQuery(client, { table: 'sys_script', query: `collectionIN${[...cached.tables, 'global'].join(',')}^sys_updated_on>=${shift(cached.loadedAt, -120)}`, fields: ['sys_id'], limit: 1 }, opts.sourceTimeoutMs);
       // Sem resposta, não dá para saber se alguma regra mudou: recarrega.
-      if (r.rows.length || r.access === 'timeout' || r.access === 'unknown') cached = undefined;
+      if (r.rows.length || unanswered(r.access)) cached = undefined;
     }
     const base = cached ?? (await loadMetaBase(table));
     // Metadados incompletos (consulta de regras estourou o tempo) não vão para o cache: senão o erro se repetiria.
@@ -876,6 +882,7 @@ export async function investigate(
     // Lista de regras no limite da consulta (vale também para a lista guardada no cache): as regras que passaram dele
     // não foram lidas. A fonte entra nas lacunas como incompleta, em vez de o corte passar calado.
     if (base.rulesCut) failed.set('sys_script|limite', 'sys_script');
+    if (base.siCut) failed.set('sys_script_include|limite', 'sys_script_include');
     // O que depende do campo é recalculado a partir do cache (barato, sem rede).
     const brField = base.businessRules.filter((b) => refsField(b.script, field) || refsField(b.template, field));
     const siField = base.scriptIncludes.filter((s) => refsField(s.script, field));
@@ -905,18 +912,17 @@ export async function investigate(
       tables.push(cur);
       const req = { table: 'sys_db_object', query: `name=${cur}`, fields: ['super_class.name'], limit: 1 };
       let r = await timedQuery(client, req, opts.sourceTimeoutMs);
-      if (r.access === 'timeout' || r.access === 'unknown') r = await timedQuery(client, req, opts.sourceTimeoutMs);
+      if (unanswered(r.access)) r = await timedQuery(client, req, opts.sourceTimeoutMs);
       const prev = access.sys_db_object;
       if (!prev || prev === 'empty' || prev === 'unknown' || (prev === 'timeout' && r.access !== 'timeout')) access.sys_db_object = r.access;
       // Sem resposta nas duas: vira fonte lenta (entra nas lacunas e o painel avisa), não 'unknown', que passaria calado.
-      if (r.access === 'timeout' || r.access === 'unknown') { hierarchyGap = true; access.sys_db_object = 'timeout'; }
+      if (unanswered(r.access)) { hierarchyGap = true; access.sys_db_object = 'timeout'; }
       cur = r.rows[0]?.['super_class.name'] || undefined;
     }
     const brFields = ['sys_id', 'name', 'when', 'order', 'collection', 'script', 'template', 'condition', 'filter_condition', 'action_insert', 'action_update'];
     const brReq = { table: 'sys_script', query: `collectionIN${tables.join(',')}^active=true`, fields: brFields, limit: RULES_LIMIT };
     // As regras são a base de tudo: se a consulta estourar o tempo, tenta de novo com mais folga antes de seguir sem elas.
     // 500, rede ou página de login ('unknown') também: sem as regras, a pessoa saía "confirmada" por falta de concorrente.
-    const unanswered = (a: AccessState) => a === 'timeout' || a === 'unknown';
     // Regras da pseudo-tabela `global` (instâncias antigas): rodam em toda tabela e nunca eram lidas. Consulta à parte,
     // para não tirarem as regras da própria tabela do limite, e opcional: negada ou sem resposta, não entra no relatório
     // de acesso nem torna os metadados incompletos (só não vão para o cache, para a próxima investigação tentar de novo).
@@ -933,16 +939,25 @@ export async function investigate(
     // Script includes citados pelas BRs (por nome; buscar por conteúdo traz centenas de scripts nativos).
     const siNames = new Set<string>();
     for (const b of businessRules) (b.script ?? '').replace(/new\s+(?:global\.)?([A-Z][A-Za-z0-9_]+)\s*\(/g, (_m, n: string) => { siNames.add(n); return _m; });
-    const scriptIncludes = siNames.size ? await q('sys_script_include', `active=true^nameIN${[...siNames].join(',')}`, ['sys_id', 'name', 'script'], 200) : [];
+    // Em lotes: num `nameIN` só, uma hierarquia com muitas regras estourava a URL e o limite valia para todos os nomes.
+    // Lote no limite: algum script include pode não ter vindo, e os metadados ficam incompletos (fora do cache).
+    const scriptIncludes: Row[] = [];
+    let siCut = false;
+    const siList = [...siNames];
+    for (let i = 0; i < siList.length; i += SI_BATCH) {
+      const rows = await q('sys_script_include', `active=true^nameIN${siList.slice(i, i + SI_BATCH).join(',')}`, ['sys_id', 'name', 'script'], SI_LIMIT);
+      scriptIncludes.push(...rows);
+      if (rows.length >= SI_LIMIT) siCut = true;
+    }
     // Sem resposta, as BRs que delegam a script include não mostram o que gravam: metadados incompletos, fora do cache
     // (no cache, a falha ficava calada nas investigações seguintes). Achado na Zurich (27/10/2026).
     const siMissing = [...failed.values()].includes('sys_script_include');
-    const incomplete = unanswered(brRes.access) || hierarchyGap || siMissing || rulesCut;
+    const incomplete = unanswered(brRes.access) || hierarchyGap || siMissing || rulesCut || siCut;
     metaVolatile = unanswered(brRes.access) || hierarchyGap || siMissing || unanswered(globalRes.access);
     // App do Trail na instância (ou o protótipo da fase 18): tabela com o contexto gravado na hora.
     const recorder = (await quiet('sys_db_object', 'nameINx_trail_context,u_pt_trail_contexto^ORDERBYDESCname', ['name'], 2))[0]?.name;
     const loadedAt = new Date(startedAt).toISOString().slice(0, 19).replace('T', ' ');
-    return { tables, businessRules, scriptIncludes, brField: [], siField: [], brViaSi: [], loadedAt, ...(recorder ? { recorder } : {}), ...(incomplete ? { incomplete } : {}), ...(rulesCut ? { rulesCut } : {}) };
+    return { tables, businessRules, scriptIncludes, brField: [], siField: [], brViaSi: [], loadedAt, ...(recorder ? { recorder } : {}), ...(incomplete ? { incomplete } : {}), ...(rulesCut ? { rulesCut } : {}), ...(siCut ? { siCut } : {}) };
   }
 }
 

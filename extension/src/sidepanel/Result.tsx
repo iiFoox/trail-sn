@@ -23,11 +23,14 @@ import { Val } from './Val';
 import { ErrorMsg } from './ErrorMsg';
 import { AdvancedTab } from './AdvancedTab';
 import { Fold, FoldStatic } from './Fold';
-import { Missing } from './Missing';
-import { dayNumber, tzOpt } from '../shared/tz';
-import { engineText, et, gapLabel } from '../shared/engineText';
+import { Denied, Missing, rulesBlind } from './Missing';
+import { et, gapLabel } from '../shared/engineText';
+import { useFocusTrap } from './focusTrap';
 
-const lang = getPrefs().lang;
+// Formatação (datas, valores, frases das provas): uma implementação só, em ./format, usada também pelo lote, pela
+// linha do tempo, pelo texto copiado e pelo PDF. Antes havia uma cópia aqui, sem o ano nas mudanças de outro ano.
+import { cap, conflictLines, factText, fieldName, humanField, lang, localizeTimes, lossReason, parts, plural, refLink, traceDaysLeft, traceTitle, valueLabel, when } from './format';
+
 const s = t(lang);
 const P = s.p;
 const WINDOW = { before: 3, after: 15 };
@@ -49,62 +52,7 @@ function tabFor(c: Change | undefined): Tab {
   return !c || !top || top.grade === 'candidate' ? (c ? 'trace' : 'answer') : 'answer';
 }
 
-/** Link para o passo na instância: o registro pelo sys_id ou a lista já filtrada. */
-export function refLink(origin: string, ref: { table: string; sysId?: string; query?: string }): string {
-  return ref.sysId ? `${origin}/${ref.table}.do?sys_id=${ref.sysId}` : `${origin}/${ref.table}_list.do?sysparm_query=${encodeURIComponent(ref.query ?? '')}`;
-}
-
-// ---------- formatação ----------
-export function humanField(f: string): string {
-  const x = f.replace(/_id$/, '').replace(/_/g, ' ');
-  return x.charAt(0).toUpperCase() + x.slice(1);
-}
-
-/** O nome do campo como no formulário (business_service → Service); sem acesso ao dicionário, o técnico arrumado. */
-export function fieldName(r: Investigation): string {
-  return r.fieldLabel || humanField(r.target.field);
-}
-
-export function parts(utc: string): { date: string; time: string; full: string; rel: string } {
-  const d = new Date(utc.replace(' ', 'T') + 'Z');
-  if (isNaN(d.getTime())) return { date: utc, time: '', full: utc, rel: '' };
-  const loc = lang === 'en' ? 'en-US' : 'pt-BR';
-  const date = d.toLocaleDateString(loc, { day: '2-digit', month: '2-digit', ...tzOpt() });
-  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', ...tzOpt() });
-  const sec = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', second: '2-digit', ...tzOpt() });
-  const diff = dayNumber(new Date()) - dayNumber(d);
-  return { date, time, full: sec, rel: diff === 0 ? P.today : diff === 1 ? P.yesterday : '' };
-}
-
-export function when(utc: string): string {
-  const p = parts(utc);
-  return fmt(P.at, { date: p.date, time: p.time }) + (p.rel ? ` · ${p.rel}` : '');
-}
-
-export function valueLabel(r: Investigation, v: string): string {
-  if (!v) return P.empty;
-  const l = r.labels?.[v] ?? v;
-  return l.length > 70 ? l.slice(0, 67) + '…' : l;
-}
-
 const certaintyDots: Record<Grade, number> = { confirmed: 3, probable: 2, candidate: 1 };
-
-export const plural = (forms: string[], n: number) => fmt(forms[n === 1 ? 0 : 1] ?? forms[0]!, { n });
-const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
-
-/** O motor escreve horários em UTC; o painel mostra tudo no fuso de quem lê. */
-export function localizeTimes(text: string, dayUtc: string): string {
-  // As frases do motor vêm em português: na interface em inglês, saem em inglês.
-  const out = engineText(text, lang).replace(/(\d{4}-\d{2}-\d{2} )?\b(\d{2}:\d{2}:\d{2})\b/g, (m, d: string | undefined, h: string) => {
-    if (d) { const p = parts(d + h); return `${p.date} ${p.full}`; }
-    return dayUtc ? parts(`${dayUtc} ${h}`).full : m;
-  });
-  return out.charAt(0).toUpperCase() + out.slice(1); // todo texto exibido começa com maiúscula
-}
-
-export function factText(kind: string, field: string): string {
-  return fmt(P.fact[kind] ?? kind, { field });
-}
 
 // ---------- componente principal ----------
 export function Result({ r, origin, access, toast, onField, advanced = false, me }: { r: Investigation; origin: string; access?: AccessReport; toast: (m: string) => void; onField: (field: string) => void; /** Modo avançado (Configurações): a aba "Avançado". */ advanced?: boolean; me?: string }) {
@@ -165,25 +113,27 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
     addEventListener('message', on);
     return () => removeEventListener('message', on);
   }, []);
-  // Teclado: ← → trocam de aba; ↑ ↓ andam pelas mudanças do campo (na aba Histórico). Esc fecha a diferença (no overlay).
-  useEffect(() => {
-    const on = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (e.altKey || e.ctrlKey || e.metaKey || diffOpen || (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
-      // Com uma folha ou janela por cima (Configurações, diferença de versões) as setas são dela, não das abas de trás;
-      // nos grupos de opções e na gaveta de busca, as setas também não trocam a aba.
-      if (document.querySelector('[role="dialog"]') || el?.closest?.('[role="radiogroup"], .drawer')) return;
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const i = tabs.indexOf(tab);
-        const n = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]!;
-        setTab(n); e.preventDefault();
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'history' && histMode === 'field' && r.changes.length > 1) {
-        setSel((v) => Math.max(0, Math.min(r.changes.length - 1, v + (e.key === 'ArrowDown' ? 1 : -1)))); e.preventDefault();
-      }
-    };
-    addEventListener('keydown', on);
-    return () => removeEventListener('keydown', on);
-  }, [tab, histMode, diffOpen, r.changes.length, advanced]);
+  // Teclado, só com o foco no lugar certo (antes o ouvinte ficava na janela: ← → trocavam de aba com o foco em qualquer
+  // botão e ↑ ↓ no Histórico impediam rolar a página). Na barra de abas (padrão tablist): ← → Home End. Na lista de
+  // mudanças do Histórico: ↑ ↓ (ver History). Esc fecha a diferença (no overlay).
+  const onTabKeys = (e: KeyboardEvent) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const i = tabs.indexOf(tab);
+    const n = e.key === 'ArrowRight' ? tabs[(i + 1) % tabs.length] : e.key === 'ArrowLeft' ? tabs[(i + tabs.length - 1) % tabs.length]
+      : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : undefined;
+    if (!n) return;
+    e.preventDefault();
+    setTab(n);
+  };
+  // ↑ ↓ na lista do Histórico trocam a mudança da tela; o painel da aba é remontado e o foco volta para a linha escolhida.
+  const histFocus = useRef(false);
+  const onHistArrow = (dir: 1 | -1): boolean => {
+    const n = Math.max(0, Math.min(r.changes.length - 1, sel + dir));
+    if (r.changes.length < 2 || n === sel) return false;
+    histFocus.current = true;
+    setSel(n);
+    return true;
+  };
   const c: Change | undefined = r.changes[sel];
   const field = fieldName(r);
 
@@ -196,8 +146,22 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
   }, [access, r.gaps]);
   const expired = (c?.notes ?? []).some((n) => n.startsWith('traces_expired'));
 
+  // Avisos sobre a análise (acesso parcial, campo de outro registro, mudanças reconstruídas): um bloco só, com uma linha
+  // de resumo e os detalhes recolhidos. Antes eram até quatro caixas empilhadas acima das abas.
+  const notes: Note[] = [];
+  if (r.dotWalk) notes.push({ title: s.dotWalkTitle, text: fmt(s.dotWalkHint, { path: r.dotWalk.path, table: r.target.table }) });
+  // Sem leitura de sys_audit: as mudanças vêm do histórico do formulário (o que a pessoa já vê na instância).
+  if (r.auditFrom === 'history') notes.push(r.fieldNotInHistory ? { title: s.notInHistoryTitle, text: s.notInHistoryHint, warn: true } : r.historyLines ? { title: s.linesTitle, text: s.linesHint } : { title: s.fromHistoryTitle, text: s.fromHistoryHint });
+  // Lacuna de um tipo que o painel ainda não conhece sai com o texto que veio, sem quebrar.
+  const gapList = (Array.isArray(r.gaps) ? r.gaps : []).filter((g): g is string => typeof g === 'string' && g.length > 0);
+  // "<fonte>: expired" é sessão expirada (401): pede novo login; não é falta de permissão nem lentidão.
+  if (gapList.some((g) => /: expired$/.test(g))) notes.push({ title: s.sessionExpiredTitle, text: s.sessionExpiredHint, warn: true });
+  if (gapList.length) notes.push({ title: s.gapsTitle, text: gapList.map((g) => gapLabel(g, lang)).join(' · ') });
+  if (r.transactionChain) notes.push({ title: s.transactionTitle, text: s.transactionHint });
+
   const copy = async (text: string) => {
-    try { await navigator.clipboard.writeText(text); toast(P.copied); } catch { toast(text); }
+    // Falhou (sem permissão de área de transferência, janela sem foco): um aviso curto, e não o relatório inteiro no aviso.
+    try { await navigator.clipboard.writeText(text); toast(P.copied); } catch { toast(s.copyFailed); }
   };
 
   return (
@@ -219,38 +183,14 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
         {c && <div class="when2">{when(c.at)}{(() => { const d = traceDaysLeft(c, r.retentionDays); return d !== null ? <span class="expire" title={P.expireHint}>{fmt(d === 0 ? P.expireToday : P.expireIn, { n: d })}</span> : null; })()}</div>}
         {c && r.changes.length > 1 && <ChangePath r={r} sel={sel} onPick={setSel} />}
       </div>
-      {r.dotWalk && (
-        <div class="notice info small">
-          <div class="title">{s.dotWalkTitle}</div>
-          <div>{fmt(s.dotWalkHint, { path: r.dotWalk.path, table: r.target.table })}</div>
-        </div>
-      )}
-      {/* Sem leitura de sys_audit: as mudanças vêm do histórico do formulário (o que a pessoa já vê na instância). */}
-      {r.auditFrom === 'history' && (
-        <div class={`notice ${r.fieldNotInHistory ? '' : 'info'} small`}>
-          <div class="title">{r.fieldNotInHistory ? s.notInHistoryTitle : r.historyLines ? s.linesTitle : s.fromHistoryTitle}</div>
-          <div>{r.fieldNotInHistory ? s.notInHistoryHint : r.historyLines ? s.linesHint : s.fromHistoryHint}</div>
-        </div>
-      )}
-      {r.gaps.length > 0 && (
-        <div class="notice info small">
-          <div class="title">{s.gapsTitle}</div>
-          <div>{r.gaps.map((g) => gapLabel(g, lang)).join(' · ')}</div>
-        </div>
-      )}
-      {r.transactionChain && (
-        <div class="notice info small">
-          <div class="title">{s.transactionTitle}</div>
-          <div>{s.transactionHint}</div>
-        </div>
-      )}
+      <Notes list={notes} />
       {c && diffOpen && <DiffOverlay at={diffOpen} title={`${r.target.display} · ${field}`} sub={when(c.at)} oldText={c.oldValue} newText={c.newValue} onClose={() => setDiffOpen(false)} />}
 
       {!c && r.unaudited && <div class="stack"><div class="ul"><UnauditedDetail r={r} /></div></div>}
       {c && (
-        <div class={`seg-tabs ${advanced ? 't7' : ''} ${moreTabs ? 'more' : ''}`} role="tablist" ref={tabsRef} style={`--ix:${ind.x}px;--iw:${ind.w}px`}>
+        <div class={`seg-tabs ${advanced ? 't7' : ''} ${moreTabs ? 'more' : ''}`} role="tablist" ref={tabsRef} onKeyDown={onTabKeys} style={`--ix:${ind.x}px;--iw:${ind.w}px`}>
           <span class="ind" aria-hidden="true" />
-          {([['answer', P.tabAnswer, 0], ['trace', P.tabTrace, c.trace?.length ?? 0], ['proof', P.tabProof, c.evidence[0]?.facts.length ?? 0], ['history', P.tabHistory, r.changes.length + (r.unaudited ? 1 : 0)], ['flows', P.tabFlows, 0], ['versions', P.vrTab, 0], ...(advanced ? [['advanced', P.adv.tab, 0]] : [])] as [Tab, string, number][]).map(([k, label, n]) => (
+          {([['answer', P.tabAnswer, 0], ['trace', P.tabTrace, c.trace?.length ?? 0], ['proof', P.tabProof, c.evidence[0]?.facts.length ?? 0], /* O mesmo número do cabeçalho ("Mudança 3 de 3"); a gravação sem auditoria não é uma mudança do campo e já tem o ponto de aviso em Provas. */ ['history', P.tabHistory, r.changes.length], ['flows', P.tabFlows, 0], ['versions', P.vrTab, 0], ...(advanced ? [['advanced', P.adv.tab, 0]] : [])] as [Tab, string, number][]).map(([k, label, n]) => (
             <button role="tab" id={`tab-${k}`} aria-controls={`pane-${k}`} aria-selected={tab === k} tabIndex={tab === k ? 0 : -1} onClick={() => setTab(k)}>
               {label}{k !== 'answer' && n > 0 && <i>{n}</i>}{k === 'proof' && (denied.length > 0 || r.unaudited || expired) && <span class="wdot" role="img" aria-label={s.gapsTitle} title={s.gapsTitle} />}
             </button>
@@ -270,8 +210,8 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
             <button aria-pressed={histMode === 'record'} onClick={() => setHistMode('record')}>{P.histRecord}</button>
           </div>
           {histMode === 'field'
-            ? <History r={r} origin={origin} sel={sel} open={histOpen} onOpen={setHistOpen} onTrace={() => setTab('trace')} onPick={(i) => { setSel(i); setTab(tabFor(r.changes[i]) === 'trace' ? 'trace' : 'answer'); }} />
-            : <RecordTimeline origin={origin} table={r.target.table} sysId={r.target.sysId} onField={(f) => { setHistMode('field'); onField(f); }} />}
+            ? <History r={r} origin={origin} sel={sel} open={histOpen} onOpen={setHistOpen} onArrow={onHistArrow} focusSel={histFocus} onTrace={() => setTab('trace')} onPick={(i) => { setSel(i); setTab(tabFor(r.changes[i]) === 'trace' ? 'trace' : 'answer'); }} />
+            : <RecordTimeline origin={origin} table={r.target.table} sysId={r.target.sysId} advanced={advanced} onField={(f) => { setHistMode('field'); onField(f); }} />}
         </>
       )}
 
@@ -282,10 +222,25 @@ export function Result({ r, origin, access, toast, onField, advanced = false, me
       {c && (kept.has('versions') || tab === 'versions') && <div class={tab === 'versions' ? 'tabpane' : 'tabkeep'} role="tabpanel" id="pane-versions" aria-labelledby="tab-versions" hidden={tab !== 'versions'}><VersionsTab target={r.target} origin={origin} title={r.target.display ?? r.target.table} /></div>}
       {c && advanced && (kept.has('advanced') || tab === 'advanced') && <div class={tab === 'advanced' ? 'tabpane' : 'tabkeep'} role="tabpanel" id="pane-advanced" aria-labelledby="tab-advanced" hidden={tab !== 'advanced'} key={`adv-${sel}`}><AdvancedTab r={r} c={c} origin={origin} field={field} {...(me ? { me } : {})} /></div>}
       <div class="footer">
-        <span>{fmt(s.timing, { calls: r.timing.calls, ms: r.timing.totalMs })}</span>
+        {/* "N chamadas em X ms" é detalhe de quem administra: só no Modo avançado. */}
+        {advanced && <span>{fmt(s.timing, { calls: r.timing.calls, ms: r.timing.totalMs })}</span>}
         <button class="btn ghost sm" title={s.reloadHint} onClick={() => { void send({ type: 'clear-cache', origin }).then(() => { toast(s.reloaded); onField(r.target.field); }); }}>{Glyph.refresh} {s.reloadMeta}</button>
       </div>
     </div>
+  );
+}
+
+// ---------- Avisos sobre a análise ----------
+type Note = { title: string; text: string; warn?: boolean };
+/** Um bloco só: a linha de resumo diz quantos avisos há e quais; aberto, mostra o texto de cada um. */
+function Notes({ list }: { list: Note[] }) {
+  if (!list.length) return null;
+  const titles = list.map((n) => n.title).join(' · ');
+  return (
+    <details class={`notice ${list.some((n) => n.warn) ? '' : 'info'} small notes fold2`}>
+      <summary><span class="caret" aria-hidden="true" /><span class="grow">{list.length > 1 ? <><b>{fmt(s.notesCount, { n: list.length })}</b> {titles}</> : <b>{titles}</b>}</span></summary>
+      {list.map((n) => <div class="note-item">{list.length > 1 && <div class="title">{n.title}</div>}<div>{n.text}</div></div>)}
+    </details>
   );
 }
 
@@ -364,7 +319,7 @@ function Answer({ r, c, origin, field, denied, expired, goProof, copy, toastFn }
           {alts.map((e) => (
             <button class="li alt-row" onClick={goProof}>
               <span class="ic sm">{typeGlyph[e.type]}</span>
-              <span class="grow"><b>{et(e.artifact.name)}</b><div class="det">{lossReason(e, field)}</div></span>
+              <span class="grow"><b>{et(e.artifact.name)}</b><div class="det">{lossReason(e, field, c.at.slice(0, 10))}</div></span>
               <span class="pill">{P.likelihood[e.grade]}</span>
             </button>
           ))}
@@ -378,11 +333,6 @@ function Answer({ r, c, origin, field, denied, expired, goProof, copy, toastFn }
 }
 
 // ---------- Rastro ----------
-export function traceTitle(r: Investigation, c: Change, it: TraceItem, field: string): string {
-  const key = it.kind === 'form' && it.label === 'Workspace' ? 'formWs' : it.kind;
-  return fmt((P.tr as Record<string, string>)[key] ?? it.kind, { user: it.user ?? '', label: et(it.label ?? ''), field, old: valueLabel(r, c.oldValue), new: valueLabel(r, c.newValue) });
-}
-
 const traceIcon: Record<string, preact.JSX.Element> = {
   form: Glyph.user, ui_action: Glyph.click, async: Glyph.async, job: Glyph.clock, api: Glyph.plug, background_script: Glyph.terminal,
   event: Glyph.event, flow: Glyph.flow, workflow: Glyph.flow, change: Glyph.check,
@@ -554,15 +504,6 @@ function Proof({ r, c, origin, field, denied, expired, access, copy }: { r: Inve
   );
 }
 
-/** Regras ativas que gravam este campo com valores diferentes e podem rodar juntas. */
-export function conflictLines(r: Investigation): { a: string; b: string; win: string; overlap: string; aLink?: string; bLink?: string }[] {
-  // Rótulos de valor só valem para o campo investigado (na varredura da tabela os campos são outros).
-  const rule = (x: NonNullable<Investigation['conflicts']>[number]['a'], field: string) => { const v = x.values[0] ?? ''; return fmt(P.cfRule, { name: x.name, kind: s.type[x.kind] ?? x.kind, order: x.kind === 'br_before' ? fmt(P.cfOrder, { n: x.order }) : '', value: (field === r.target.field ? valueLabel(r, v) : v) || P.tlEmptyValue }); };
-  return (r.conflicts ?? []).map((k) => ({
-    a: rule(k.a, k.field), b: rule(k.b, k.field), overlap: P.cfOverlap[k.overlap] ?? k.overlap,
-    win: k.winner ? fmt(P.cfWins, { name: (k.winner === 'a' ? k.a : k.b).name, why: P.cfWhy[k.why ?? ''] ?? '' }) : P.cfNoWinner,
-  }));
-}
 function Conflicts({ r, origin }: { r: Investigation; origin: string }) {
   const lines = conflictLines(r);
   return (
@@ -596,14 +537,17 @@ function TableScan({ r, origin }: { r: Investigation; origin: string }) {
   };
   const lines = res ? conflictLines({ ...r, conflicts: res.conflicts }) : [];
   return (
-    <Fold cls="scan" title={fmt(P.scTitle, { table })} count={res?.conflicts.length} hint={res ? (res.conflicts.length ? undefined : P.scNone) : P.scShort}>
+    <Fold cls="scan" title={fmt(P.scTitle, { table })} count={res?.conflicts.length} hint={res ? (res.conflicts.length ? undefined : rulesBlind(res.denied) ? s.rulesDenied : P.scNone) : P.scShort}>
       {st === 'idle' && <div class="li"><span class="grow muted small">{P.scHint}</span><button class="btn sm" onClick={run}>{Glyph.search} {P.scRun}</button></div>}
       {st === 'run' && <div class="li"><span class="spin" /><span class="grow muted small">{P.scRunning}</span></div>}
       {st === 'err' && <div class="li"><span class="ck w">!</span><span class="grow"><ErrorMsg msg={err} /></span></div>}
       {st === 'done' && res && <>
         <Missing sources={res.missing} />
+        <Denied sources={res.denied} />
         <div class="li"><span class="grow muted small">{fmt(P.scSummary, { rules: res.rules, cs: res.clientScripts, fields: res.fields, ms: res.timing.totalMs })}</span></div>
-        {!res.conflicts.length && <div class="li"><span class="ck">{Glyph.check}</span><span class="grow">{P.scNone}</span></div>}
+        {!res.conflicts.length && (rulesBlind(res.denied)
+          ? <div class="li"><span class="ck w">!</span><span class="grow">{s.rulesDenied}</span></div>
+          : <div class="li"><span class="ck">{Glyph.check}</span><span class="grow">{P.scNone}</span></div>)}
         {res.conflicts.map((k, i) => (
           <div class="li"><span class="ck w">!</span><div class="grow">
             <div class="fld"><b>{humanField(k.field)}</b> <code>{k.field}</code></div>
@@ -638,30 +582,10 @@ function FactRow({ kind, detail, source, field, ok, i = 0 }: { kind: string; det
   );
 }
 
-/** Retenção padrão das fontes de rastro (sys_auto_flush): o que sustenta a resposta some depois disso. */
-const RETENTION_DAYS: Record<string, number> = { sysevent: 7, sys_flow_context: 14, syslog_transaction: 56 };
-/** Dias até a prova principal desta mudança expirar (só quando faltam menos de 30); null = não se aplica. */
-export function traceDaysLeft(c: Change, instance?: Partial<Record<string, number>>): number | null {
-  const top = c.evidence[0];
-  if (!top) return null;
-  // A retenção lida da própria instância vale mais que a de fábrica: em produção ela costuma ser menor.
-  const days = top.facts.map((f) => instance?.[f.source] ?? RETENTION_DAYS[f.source]).filter((x): x is number => !!x);
-  if (!days.length) return null;
-  const age = (Date.now() - Date.parse(c.at.replace(' ', 'T') + 'Z')) / 864e5;
-  const left = Math.floor(Math.min(...days) - age);
-  return left >= 0 && left < 30 ? left : null;
-}
-
-/** Por que este candidato perdeu, numa frase: o fato que mais pesou contra ele (ou "pontuação menor"). */
-export function lossReason(e: Evidence, field: string): string {
-  const neg = e.facts.filter((f) => f.points < 0).sort((a, b) => a.points - b.points)[0];
-  return neg ? factText(neg.kind, field) : P.weaker;
-}
-
 function Other({ e, origin, field, day }: { e: Evidence; origin: string; field: string; day: string }) {
   const link = e.artifact.sysId && e.artifact.table ? recordLink(origin, e.artifact.table, e.artifact.sysId) : null;
   return (
-    <Fold cls="why-not" title={fmt(P.whyNotOther, { name: et(e.artifact.name) })} hint={lossReason(e, field)} badge={<span class="pill">{P.likelihood[e.grade]}</span>}>
+    <Fold cls="why-not" title={fmt(P.whyNotOther, { name: et(e.artifact.name) })} hint={lossReason(e, field, day)} badge={<span class="pill">{P.likelihood[e.grade]}</span>}>
       {e.gaps.map((g) => <div class="li"><span class="ck x">–</span><span class="grow">{localizeTimes(g, day)}</span></div>)}
       {e.facts.map((f) => <FactRow kind={f.kind} detail={localizeTimes(f.detail, day)} source={f.source} field={field} ok={f.points >= 0} />)}
       {link && <div class="pad"><a href={link} target="_blank" rel="noreferrer">{Glyph.open} {fmt(P.openArtifact, { what: P.what[e.artifact.table ?? ''] ?? s.openInStudio })}</a></div>}
@@ -702,8 +626,19 @@ function ChangePath({ r, sel, onPick }: { r: Investigation; sel: number; onPick:
   );
 }
 
-function History({ r, origin, sel, onPick, open, onOpen, onTrace }: { r: Investigation; origin: string; sel: number; onPick: (i: number) => void; /** Lista aberta (fica com o Result: ↑ ↓ trocam a mudança sem recolher). */ open?: boolean; onOpen?: (o: boolean) => void; /** Fluxo clicado: abre o Rastro, onde os fluxos aparecem com o resto. */ onTrace?: () => void }) {
+function History({ r, origin, sel, onPick, open, onOpen, onTrace, onArrow, focusSel }: { r: Investigation; origin: string; sel: number; onPick: (i: number) => void; /** Lista aberta (fica com o Result: ↑ ↓ trocam a mudança sem recolher). */ open?: boolean; onOpen?: (o: boolean) => void; /** Fluxo clicado: abre o Rastro, onde os fluxos aparecem com o resto. */ onTrace?: () => void; /** ↑ ↓ com o foco na lista: troca a mudança da tela; devolve se trocou. */ onArrow?: (dir: 1 | -1) => boolean; /** Ligado pelo Result quando a troca veio das setas: o foco volta para a linha escolhida. */ focusSel?: { current: boolean } }) {
   const field = fieldName(r);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!focusSel?.current) return;
+    focusSel.current = false;
+    listRef.current?.querySelector<HTMLElement>('.h.on')?.focus();
+  }, [sel]);
+  // Só com o foco dentro da lista: fora dela, ↑ ↓ continuam rolando a página.
+  const onListKeys = (e: KeyboardEvent) => {
+    if (!onArrow || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (onArrow(e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault();
+  };
   type Row = { at: string; i: number };
   const rows: Row[] = r.changes.map((c, i) => ({ at: c.at, i }));
   if (r.unaudited?.lastUpdatedOn) rows.push({ at: r.unaudited.lastUpdatedOn, i: -1 });
@@ -738,7 +673,7 @@ function History({ r, origin, sel, onPick, open, onOpen, onTrace }: { r: Investi
       {r.changes.length > 0 && <div class="li"><span class="grow muted small">{P.historyIntro}</span></div>}
       {r.olderChanges ? <div class="li"><span class="ck w">!</span><span class="grow small">{fmt(P.olderChanges, { n: r.olderChanges })}</span></div> : null}
       {r.auditTruncated ? <div class="li"><span class="ck w">!</span><span class="grow small">{s.auditTruncated}</span></div> : null}
-      <div class="hist hist-in">
+      <div class="hist hist-in" ref={listRef} onKeyDown={onListKeys}>
         {rows.map(({ at, i }) => {
           const p = parts(at);
           if (i <= -100) {
@@ -835,6 +770,7 @@ export function DiffOverlay({ at, title, sub, oldText, newText, onClose }: { at:
     box.current?.querySelector<HTMLElement>('.ohead .icon-btn')?.focus();
     return () => { before?.focus?.(); };
   }, []);
+  useFocusTrap(box);
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
   const sideBySide = async () => {
     if (isDemo) return;

@@ -2,10 +2,12 @@
  * Configurações dentro do próprio painel (engrenagem do cabeçalho): o que a pessoa mais muda sem sair dele.
  * Grava nas mesmas preferências da página de opções; o content script e as outras páginas acompanham pelo storage.
  */
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../shared/i18n';
 import { Glyph } from '../shared/icons';
-import { applyMotion, applyTheme, comboFromEvent, comboLabel, DEFAULT_PANEL_KEY, getPrefs, onThemeApplied, savePrefs, type Prefs } from '../shared/prefs';
+import { applyMotion, applyTheme, captureCombo, comboLabel, DEFAULT_PANEL_KEY, getPrefs, onThemeApplied, savePrefs, type Prefs } from '../shared/prefs';
+
+import { useFocusTrap } from './focusTrap';
 
 const s = t(getPrefs().lang);
 
@@ -32,6 +34,10 @@ function Choice<T extends string>({ label, value, options, onChange }: { label: 
 export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: { demo: boolean; canPin: boolean; onPin: () => void; onClose: () => void; /** O painel acompanha na hora o que muda aqui (ex.: Modo avançado). */ onChange?: (patch: Partial<Prefs>) => void; /** Estado do Modo avançado no painel (no demo não vem do armazenamento). */ advanced?: boolean }) {
   const [p, setP] = useState<Prefs>(() => ({ ...getPrefs(), ...(advanced !== undefined ? { advanced } : {}) }));
   const [recording, setRecording] = useState(false);
+  // Combinação recusada na gravação do atalho: o motivo fica à vista até a próxima tentativa.
+  const [keyErr, setKeyErr] = useState<string>();
+  const sheet = useRef<HTMLDivElement>(null);
+  useFocusTrap(sheet);
   // Tema trocado pelo botão do cabeçalho com esta folha aberta: a escolha marcada aqui acompanha.
   useEffect(() => onThemeApplied((theme) => setP((cur) => (cur.theme === theme ? cur : { ...cur, theme }))), []);
   const set =(patch: Partial<Prefs>) => {
@@ -43,14 +49,17 @@ export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: {
     if (!demo) void savePrefs(patch).then(() => { if ('lang' in patch) location.reload(); });
   };
 
-  // Gravando o atalho: a próxima combinação com Ctrl, Alt ou Meta vira o atalho; Esc cancela.
+  // Gravando o atalho: a próxima combinação que servir vira o atalho; Esc cancela. Combinação do navegador (Ctrl+C,
+  // Ctrl+V…), AltGr ou fraca demais é recusada com o motivo, e a gravação continua.
   useEffect(() => {
     if (!recording) return;
     const k = (e: KeyboardEvent) => {
       e.preventDefault(); e.stopPropagation();
-      if (e.key === 'Escape') { setRecording(false); return; }
-      const combo = comboFromEvent(e);
-      if (combo) { set({ panelKey: combo }); setRecording(false); }
+      if (e.key === 'Escape') { setRecording(false); setKeyErr(undefined); return; }
+      const got = captureCombo(e);
+      if (!got) return;
+      if ('refused' in got) { setKeyErr(got.refused === 'reserved' ? s.stKeyReserved : got.refused === 'altgr' ? s.stKeyAltGr : s.stKeyWeak); return; }
+      setKeyErr(undefined); set({ panelKey: got.combo }); setRecording(false);
     };
     addEventListener('keydown', k, true);
     return () => removeEventListener('keydown', k, true);
@@ -71,7 +80,7 @@ export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: {
   }, [recording]);
 
   return (
-    <div class="st-sheet" role="dialog" aria-modal="true" aria-label={s.stTitle}>
+    <div class="st-sheet" ref={sheet} role="dialog" aria-modal="true" aria-label={s.stTitle}>
       <div class="st-head">
         <b>{Glyph.gear} {s.stTitle}</b>
         <button class="icon-btn" title={s.stClose} aria-label={s.stClose} onClick={onClose}>{Glyph.close}</button>
@@ -82,10 +91,11 @@ export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: {
         <Switch on={p.motion} label={s.stMotion} hint={s.stMotionHint} onChange={(motion) => set({ motion })} />
         <div class="st-row">
           <span class="grow"><b>{s.stKey}</b><small>{s.stKeyHint}</small></span>
-          <button type="button" class={`st-key ${recording ? 'rec' : ''}`} onClick={() => setRecording(!recording)}>
+          <button type="button" class={`st-key ${recording ? 'rec' : ''}`} aria-describedby={keyErr ? 'st-key-err' : undefined} onClick={() => { setKeyErr(undefined); setRecording(!recording); }}>
             {recording ? s.stKeyPress : p.panelKey ? <kbd>{comboLabel(p.panelKey)}</kbd> : s.stKeyNone}
           </button>
         </div>
+        {keyErr && <div class="notice bad small st-key-err" id="st-key-err" role="alert">{keyErr}</div>}
         <div class="st-links">
           {p.panelKey !== DEFAULT_PANEL_KEY && <button type="button" class="btn link sm" onClick={() => set({ panelKey: DEFAULT_PANEL_KEY })}>{s.stKeyReset}</button>}
           {p.panelKey && <button type="button" class="btn link sm" onClick={() => set({ panelKey: '' })}>{s.stKeyOff}</button>}
@@ -96,6 +106,8 @@ export function Settings({ demo, canPin, onPin, onClose, onChange, advanced }: {
         <Switch on={p.advanced} label={s.stAdvanced} hint={s.stAdvancedHint} onChange={(advanced) => set({ advanced })} />
         {canPin && <button type="button" class="btn sm full" onClick={onPin}>{s.floatPin}</button>}
         <button type="button" class="btn link sm" onClick={() => { if (!demo) void chrome.runtime.openOptionsPage(); }}>{s.stAll}</button>
+        {/* As teclas do painel: antes esta dica só existia na página de opções. */}
+        <p class="muted small st-keys">{s.keysHint}</p>
       </div>
     </div>
   );

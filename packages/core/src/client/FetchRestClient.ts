@@ -83,15 +83,17 @@ export class FetchRestClient implements RestClient {
     if (!(await this.gate.acquire(signal))) return { rows: [], status: 0, access: 'timeout' };
     // Ganhou a vaga: o prazo de quem espera por fora começa agora, não quando a consulta entrou na fila.
     req.onGate?.('sent');
+    // A vaga pode ser devolvida no meio (espera da repetição): só é solta no fim se ainda estiver com esta consulta.
+    const slot: Slot = { held: true, signal };
     try {
-      const r = await this.doQuery(req, true);
-      // 401 não fica guardado: costuma ser sessão expirando, e esconderia a fonte por 10 min depois do novo login.
+      const r = await this.doQuery(req, true, 0, slot);
+      // 401 ('expired') não fica guardado: é sessão expirando, e esconderia a fonte por 10 min depois do novo login.
       // A recusa de uma consulta opcional não fica guardada: ela valeria para a consulta principal de mesmo formato
       // (regras de `global` e regras da tabela filtram pelas mesmas colunas) e a esconderia por 10 min.
       if (!req.optional && ((r.access === 'denied' && r.status === 403) || r.access === 'no_filter')) refusals.put(this.opts.baseUrl, this.token, req, r);
       return r;
     } finally {
-      this.release();
+      if (slot.held) this.release();
     }
   }
 
@@ -168,7 +170,7 @@ export class FetchRestClient implements RestClient {
     return `${this.opts.baseUrl.replace(/\/$/, '')}/api/now/table/${req.table}?${p}`;
   }
 
-  private async doQuery(req: QueryRequest, mayRetryAuth: boolean, attempt = 0): Promise<QueryResult> {
+  private async doQuery(req: QueryRequest, mayRetryAuth: boolean, attempt: number, slot: Slot): Promise<QueryResult> {
     if (!this.token) this.token = await this.opts.getToken();
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (this.token) headers['X-UserToken'] = this.token;
@@ -201,16 +203,23 @@ export class FetchRestClient implements RestClient {
     if (res.status === 401 && mayRetryAuth) {
       // Token ausente ou expirado: renova e repete uma vez.
       this.token = await this.opts.getToken(true);
-      if (this.token) return this.doQuery(req, false, attempt);
+      if (this.token) return this.doQuery(req, false, attempt, slot);
     }
     // Uma repetição só, e só do que costuma passar: limite de taxa, gateway/serviço indisponível e o 500 em HTML do
     // balanceador da ServiceNow ("snow_adc", aparece ao acaso no PDI). 500 em JSON é erro do pedido (no PDI, sys_choice
     // para escopo.user dá 500 sempre): repetir só gasta tempo. Instância sobrecarregada não recebe rajada de repetições.
     const html500 = res.status === 500 && !text.trimStart().startsWith('{');
     if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504 || html500) && attempt < 1) {
+      // A espera não segura a vaga: com 2 vagas por instância, um 429 com Retry-After de 5 s parava metade das consultas
+      // de todas as telas enquanto esta dormia. A vaga volta para a fila e a repetição entra nela de novo.
+      slot.held = false;
+      this.release();
       await sleep(retryDelay(res));
-      if (this.opts.signal?.aborted) return { rows: [], status: 0, access: 'timeout' };
-      return this.doQuery(req, mayRetryAuth, attempt + 1);
+      req.onGate?.('queued');
+      if (!(await this.gate.acquire(slot.signal))) return { rows: [], status: 0, access: 'timeout' };
+      slot.held = true;
+      req.onGate?.('sent');
+      return this.doQuery(req, mayRetryAuth, attempt + 1, slot);
     }
     let rows: Row[] = [];
     let parsed = false;
@@ -275,7 +284,8 @@ export class FetchRestClient implements RestClient {
 
   /**
    * Colunas de /api/now/ui/meta/<tabela>, guardadas por 10 min por instância e sessão. Nulo: respondeu, mas sem colunas
-   * (4xx, formato desconhecido). Indefinido: não respondeu (prazo, 5xx, rede, página de login), guardado por 20 s.
+   * (4xx, formato desconhecido). Indefinido: não respondeu (prazo, 5xx, rede, página de login), guardado só por
+   * `META_FAIL_TTL_MS` (ou `META_SLOW_TTL_MS`, quando foi o prazo que estourou).
    */
   private uiMeta(table: string): Promise<Record<string, MetaColumn> | null | undefined> {
     // Consultas simultâneas à mesma tabela esperam a mesma busca em vez de cada uma pedir o ui/meta.
@@ -339,8 +349,10 @@ export class FetchRestClient implements RestClient {
       await sleep(retryAfter);
       return this.loadUiMeta(table, mayRetryAuth, attempt + 1);
     }
-    // Resposta boa vale 10 min (e vai para o armazenamento); sem colunas, 1 min; sem resposta, 20 s.
-    const entry = { until: Date.now() + (columns ? META_TTL_MS : columns === null ? 60_000 : 20_000), columns };
+    // Resposta boa vale 10 min (e vai para o armazenamento); sem colunas, 1 min; sem resposta, poucos segundos (mais
+    // quando foi o prazo que estourou: a instância está lenta, e cada repetição prende uma vaga pelo prazo inteiro).
+    const failTtl = ctrl.signal.aborted ? META_SLOW_TTL_MS : META_FAIL_TTL_MS;
+    const entry = { until: Date.now() + (columns ? META_TTL_MS : columns === null ? 60_000 : failTtl), columns };
     metaCache.set(key, entry);
     if (columns) await this.opts.store?.set(`meta|${key}`, entry).catch(() => undefined);
     return columns;
@@ -398,8 +410,20 @@ const DEFAULT_CONCURRENCY = 2;
 const TABLE_NAME = /^[a-z0-9_]+$/;
 const FIELD_NAME = /^[a-z0-9_.]+$/;
 
+/** A vaga da fila que uma consulta ocupa (`held`) e o sinal de desistência com que ela entrou na fila. */
+interface Slot { held: boolean; signal: AbortSignal | undefined }
+
 interface MetaColumn { canmatch?: boolean; label?: string; type?: string; reference?: string; reference_display_field?: string; mandatory?: boolean; read_only?: boolean; attributes?: string; choices?: { label?: string; value?: string }[] }
 const META_TTL_MS = 10 * 60 * 1000;
+/**
+ * Por quanto tempo vale um ui/meta que não respondeu. Eram 20 s: uma falha passageira (um 503, a sessão renovando)
+ * deixava toda consulta filtrada da tabela como "instância lenta" por 20 s, sem ir à instância, mesmo num clique novo.
+ * Ficam 2 s: bastam para as consultas da mesma rodada (que saem juntas) não repetirem o pedido que acabou de falhar.
+ * Prazo estourado é outro caso: a instância está lenta e repetir prende uma das 2 vagas pelo prazo inteiro (8 s), então
+ * a falha vale 8 s (as rodadas seguintes da mesma investigação não insistem).
+ */
+const META_FAIL_TTL_MS = 2_000;
+const META_SLOW_TTL_MS = 8_000;
 const metaCache = new Map<string, { until: number; columns: Record<string, MetaColumn> | null | undefined }>();
 const metaInflight = new Map<string, Promise<Record<string, MetaColumn> | null | undefined>>();
 /** Histórico do formulário por registro, reaproveitado por 1 min (registro inteiro e lote pedem o mesmo registro). */

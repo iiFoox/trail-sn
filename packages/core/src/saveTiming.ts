@@ -25,7 +25,7 @@ import { evalExpr, type Env } from './scriptEval';
 import { shared, type SharedClient } from './sharedClient';
 import type { AccessState, Row } from './types';
 import type { QueryRequest, QueryResult } from './client/RestClient';
-import { evalCondition, globalRules, inList, isFormSubmitFor, isRecordWrite, isWorkspaceAction, mergeWindows, shift, toMs, validDate, walkHierarchy, withGlobalRules, withTimeout } from './util';
+import { ASYNC_JOB, asyncRuleOf, evalCondition, globalRules, inList, isFormSubmitFor, isRecordWrite, isWorkspaceAction, mergeWindows, recordTxFilter, shift, toMs, validDate, walkHierarchy, withGlobalRules, withTimeout } from './util';
 
 // ---------------------------------------------------------------- campos de tempo
 
@@ -66,6 +66,8 @@ const TX_BASE = ['sys_id', 'sys_created_on', 'sys_created_by', 'url', 'type'];
 /** Linhas de auditoria lidas por registro (as mais recentes) e regras de negócio lidas da hierarquia. */
 const AUDIT_LIMIT = 1000;
 const RULES_LIMIT = 500;
+/** Transações lidas na janela do salvamento; no limite, a fonte fica como incompleta (`tx_window_cut`). */
+const TX_WINDOW_LIMIT = 200;
 
 // ---------------------------------------------------------------- tipos
 
@@ -142,7 +144,8 @@ export interface SaveTiming {
   /**
    * Códigos: tx_denied, tx_not_found, tx_job_by_time, no_time_fields, no_rule_time, no_client_time, dict_unavailable,
    * baseline_few:<n>, baseline_slow (a consulta da mediana estourou o prazo), baseline_none, rules_denied, rules_unevaluated:<n>, rules_need_audit, async_separate,
-   * per_rule_time_unknown, rule_metrics_table:<nome>, save_not_found.
+   * per_rule_time_unknown, rule_metrics_table:<nome>, save_not_found, tx_window_cut (a janela de transações bateu no limite
+   * da consulta: a transação do salvamento, ou um job dele, pode ter ficado de fora).
    */
   notes: string[];
   timing: { totalMs: number; calls: number };
@@ -364,11 +367,31 @@ export async function saveTiming(
   // ---------- 2: a transação do salvamento ----------
   const hours = opts.baselineHours ?? 24;
   const bTimeout = opts.baselineTimeoutMs ?? 2500;
-  const txRes = await sc.query({ table: 'syslog_transaction', query: `sys_created_on>=${shift(at, -5)}^sys_created_on<=${shift(at, 60)}^ORDERBYsys_created_on`, fields: requestFields(fset), limit: 200 });
+  // A janela traz só o que pode ser a transação deste salvamento ou um rastro dele: as que citam o registro, os jobs e
+  // o Scripts - Background (`recordTxFilter`). Antes vinham os 65 s de transações da instância inteira, e numa instância
+  // movimentada o limite cortava a consulta, sem aviso, antes de chegar na deste registro.
+  const txRange = `sys_created_on>=${shift(at, -5)}^sys_created_on<=${shift(at, 60)}`;
+  const txWide: QueryRequest = { table: 'syslog_transaction', query: `${txRange}^ORDERBYsys_created_on`, fields: requestFields(fset), limit: TX_WINDOW_LIMIT };
+  const onlyRecord = recordTxFilter(sysId);
+  let txRes: QueryResult;
+  if (onlyRecord) {
+    // Opcional para o estado das fontes: se o filtro pela URL for barrado (Query ACL), a janela sem ele ainda responde,
+    // e a fonte não pode ficar como negada por causa da primeira tentativa.
+    txRes = await sc.query({ ...txWide, query: `${txRange}^${onlyRecord}^ORDERBYsys_created_on`, optional: true });
+    if (txRes.access === 'no_filter') txRes = await sc.query(txWide);
+    else sc.mark('syslog_transaction', txRes.access);
+  } else txRes = await sc.query(txWide);
   if (txRes.access === 'denied' || txRes.access === 'no_filter') { notes.push('tx_denied'); return finish({ ...base(), ran: await ranFromConditions() }); }
+  // No limite: a transação procurada, ou um job dela, pode não estar entre as linhas lidas. A fonte fica incompleta.
+  if (txRes.rows.length >= TX_WINDOW_LIMIT) { notes.push('tx_window_cut'); sc.mark('syslog_transaction', 'timeout'); }
   const tf = probeFields(fset, txRes.rows);
-  const tx = pickTransaction(txRes.rows, sysId, at, user, tf);
-  if (!tx) { notes.push(txRes.access === 'timeout' ? 'tx_timeout' : 'tx_not_found'); return finish({ ...base(), timingFields: tf, ran: await ranFromConditions() }); }
+  // Regras assíncronas ativas da hierarquia (e da pseudo-tabela global): só elas explicam um "JOB: ASYNC: <nome>" da
+  // janela. Sem a lista (sys_script negada ou sem resposta), nenhum job assíncrono é atribuído a este salvamento.
+  const allRules = await rulesP();
+  const rulesKnown = sc.access.sys_script === 'ok' || sc.access.sys_script === 'empty';
+  const asyncRules = rulesKnown || allRules.length ? new Set(allRules.filter((b) => (b.when ?? '').startsWith('async')).map((b) => (b.name ?? '').trim()).filter(Boolean)) : undefined;
+  const tx = pickTransaction(txRes.rows, sysId, at, user, tf, asyncRules);
+  if (!tx) { notes.push(txRes.access === 'timeout' || txRes.access === 'expired' ? 'tx_timeout' : 'tx_not_found'); return finish({ ...base(), timingFields: tf, ran: await ranFromConditions() }); }
   if (tx.byTime) notes.push('tx_job_by_time');
   const row = tx.row;
   const { parts, totalMs, totalFrom } = readParts(row, tf);
@@ -385,7 +408,7 @@ export async function saveTiming(
   const metricP = q('sys_db_object', `nameIN${RULE_METRIC_TABLES.join(',')}`, ['name'], 5);
   const [ranCond, asyncTx, logs, events, flows, bRows, metric] = await Promise.all([
     ranFromConditions(),
-    Promise.resolve(txRes.rows.filter((t) => (t.url ?? '').startsWith('JOB: ASYNC: ') && (t.sys_created_on ?? '') >= start)),
+    Promise.resolve(txRes.rows.filter((t) => (t.url ?? '').startsWith(ASYNC_JOB) && (t.sys_created_on ?? '') >= start)),
     rulesP().then((brs) => { const names = inList([...new Set(brs.map((b) => b.name ?? ''))].slice(0, 100)); return names ? q('syslog', `sys_created_on>=${shift(start, -1)}^sys_created_on<=${shift(end, 1)}^sourceIN${names}`, ['source', 'sys_created_on'], 50) : []; }),
     q('sysevent', `instance=${sysId}^sys_created_on>=${shift(start, -1)}^sys_created_on<=${shift(end, 1)}`, ['sys_id', 'name', 'sys_created_on'], 50),
     q('sys_flow_context', `source_record=${sysId}^sys_created_on>=${shift(start, -1)}^sys_created_on<=${shift(end, 5)}`, ['sys_id', 'name', 'sys_created_on'], 20),
@@ -401,11 +424,13 @@ export async function saveTiming(
     if (hit) { hit.seen = true; return; }
     ran.push({ kind, name: b.name ?? '', table: 'sys_script', ...(b.sys_id ? { sysId: b.sys_id } : {}), seen: true, order: Number(b.order ?? 0), ...(when ? { at: when } : {}) });
   };
+  // Job assíncrono no mesmo instante não basta (a transação é criada por `system`, nada a liga ao registro): só entra
+  // como "rodou" se for uma regra assíncrona desta tabela, como na linha do tempo. Antes, qualquer "JOB: ASYNC:" da
+  // janela (de outra tabela, de outro registro) aparecia como regra vista neste salvamento.
   for (const t of asyncTx) {
-    const n = (t.url ?? '').slice(12).trim();
-    const b = brs.find((x) => x.name === n && (x.when ?? '').startsWith('async'));
+    const n = asyncRuleOf(t.url, asyncRules);
+    const b = n ? brs.find((x) => (x.name ?? '').trim() === n && (x.when ?? '').startsWith('async')) : undefined;
     if (b) markSeen(b, 'br_async', t.sys_created_on);
-    else ran.push({ kind: 'br_async', name: n, table: 'sys_script', seen: true, ...(t.sys_created_on ? { at: t.sys_created_on } : {}) });
   }
   for (const l of logs) { const b = brs.find((x) => x.name === l.source); if (b) markSeen(b, kindOfWhen(b.when) ?? 'br_after'); }
   const seenEv = new Set<string>();
@@ -521,10 +546,11 @@ function sortRan(r: RanItem[]): RanItem[] {
  * Escolhe a transação do salvamento, como o motor já faz para formulário, API e job:
  *  1. transações que gravam ESTE registro (envio de formulário, Table API, botão do Workspace), preferindo a pessoa que
  *     gravou e a que estava aberta no instante da gravação (início = fim − tempo do servidor);
- *  2. sem nenhuma, a transação de job (ou Scripts - Background da pessoa) aberta no instante (marcada como por horário).
+ *  2. sem nenhuma, a transação de job (ou Scripts - Background da pessoa) aberta no instante (marcada como por horário):
+ *     regra assíncrona só se for da hierarquia desta tabela; job comum só se rodou como quem aparece na gravação.
  * O syslog_transaction guarda o FIM da transação, com precisão de segundo: 1,5 s de folga.
  */
-function pickTransaction(rows: Row[], sysId: string, at: string, user: string, tf: Partial<Record<TimingKey, string>>): { row: Row; byTime: boolean } | undefined {
+function pickTransaction(rows: Row[], sysId: string, at: string, user: string, tf: Partial<Record<TimingKey, string>>, asyncRules?: ReadonlySet<string>): { row: Row; byTime: boolean } | undefined {
   const t0 = toMs(at);
   const dist = (r: Row) => {
     const end = toMs(r.sys_created_on ?? '');
@@ -537,7 +563,11 @@ function pickTransaction(rows: Row[], sysId: string, at: string, user: string, t
   const score = (r: Row) => dist(r) + (user && r.sys_created_by !== user ? 5000 : 0) + (isFormSubmitFor(r.url, sysId) || /\/api\//.test(r.url ?? '') ? 0 : 500);
   const best = writes.sort((a, b) => score(a) - score(b))[0];
   if (best && dist(best) <= 3000) return { row: best, byTime: false };
-  const jobs = rows.filter((r) => (/^JOB: /.test(r.url ?? '') || ((r.url ?? '').includes('/sys.scripts.do') && (!user || r.sys_created_by === user))) && dist(r) === 0)
+  // Job no mesmo instante não basta, como na linha do tempo: a regra assíncrona tem de ser desta tabela, e o job comum
+  // (ou o Scripts - Background) tem de ter rodado como quem aparece na gravação, quando se sabe quem foi.
+  const sameUser = (r: Row) => !user || r.sys_created_by === user;
+  const isJob = (r: Row) => ((r.url ?? '').startsWith(ASYNC_JOB) ? !!asyncRuleOf(r.url, asyncRules) : /^JOB: /.test(r.url ?? '') && sameUser(r));
+  const jobs = rows.filter((r) => (isJob(r) || ((r.url ?? '').includes('/sys.scripts.do') && sameUser(r))) && dist(r) === 0)
     .sort((a, b) => toMs(a.sys_created_on ?? '') - toMs(b.sys_created_on ?? ''));
   const job = jobs[0];
   return job ? { row: job, byTime: true } : undefined;

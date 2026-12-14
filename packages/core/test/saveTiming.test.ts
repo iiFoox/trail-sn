@@ -212,10 +212,68 @@ describe('saveTiming', () => {
       tx({ sys_id: 'JOB', url: 'JOB: Fecha antigos', sys_created_by: 'system', sys_created_on: shift(AT, 6), response_time: '8000' }),
       ...Array.from({ length: 6 }, (_, i) => tx({ sys_id: `jh${i}`, url: 'JOB: Fecha antigos', sys_created_by: 'system', sys_created_on: shift(AT, -3600 * (i + 1)), response_time: '7000' })),
     ] });
+    // A gravação de um job sai na auditoria com o usuário do job (aqui, system): é ele que liga o job à gravação.
+    c.rows('sys_audit', [{ fieldname: 'state', oldvalue: '1', newvalue: '2', user: 'system', sys_created_on: AT, record_checkpoint: '3', tablename: 'incident', documentkey: ID }]);
     const t = await saveTiming(c, { table: 'incident', sysId: ID, checkpoint: 3 });
     expect(t).toMatchObject({ txSysId: 'JOB', via: 'job', totalMs: 8000, verdict: 'normal', baseline: { medianMs: 7000, n: 6, scope: 'url' } });
     expect(t.notes).toContain('tx_job_by_time');
     expect(describeSaveTiming(t)).toContain('nesta mesma rotina');
+  });
+
+  // Revisão da 1.4.10 (C10): job no mesmo instante não basta, como na linha do tempo.
+  it('job de outro usuário no mesmo instante não vira a transação do salvamento de uma pessoa', async () => {
+    const c = base({ tx: [tx({ sys_id: 'JOB', url: 'JOB: Fecha antigos', sys_created_by: 'system', sys_created_on: shift(AT, 6), response_time: '8000' })] });
+    const t = await saveTiming(c, { table: 'incident', sysId: ID, checkpoint: 3 });
+    expect(t.txSysId).toBeUndefined();
+    expect(t.verdict).toBe('sem_dado');
+    expect(t.notes).toContain('tx_not_found');
+  });
+
+  it('JOB: ASYNC na janela só entra como "rodou" se for regra assíncrona da hierarquia; o de outra tabela fica de fora', async () => {
+    const brs = [br({ sys_id: 'a1', name: 'Avisa o SLA', when: 'async', filter_condition: 'stateVALCHANGES^EQ' })];
+    const c = base({ brs, tx: [
+      tx({ sys_id: 'T1', sys_created_on: shift(AT, 1), response_time: '650' }),
+      tx({ sys_id: 'J1', url: 'JOB: ASYNC: Avisa o SLA', sys_created_by: 'system', sys_created_on: shift(AT, 2), response_time: '90' }),
+      tx({ sys_id: 'J2', url: 'JOB: ASYNC: Regra de outra tabela', sys_created_by: 'system', sys_created_on: shift(AT, 2), response_time: '90' }),
+    ] });
+    const t = await saveTiming(c, { table: 'incident', sysId: ID, checkpoint: 3 });
+    expect(t.txSysId).toBe('T1');
+    expect(t.ran.filter((r) => r.kind === 'br_async').map((r) => [r.name, r.seen])).toEqual([['Avisa o SLA', true]]);
+  });
+
+  it('sem ler sys_script, nenhum JOB: ASYNC da janela é atribuído ao salvamento (nem como transação por horário)', async () => {
+    const c = base({ tx: [tx({ sys_id: 'J2', url: 'JOB: ASYNC: Qualquer regra', sys_created_by: 'system', sys_created_on: shift(AT, 2), response_time: '4000' })] });
+    c.deny('sys_script');
+    const t = await saveTiming(c, { table: 'incident', sysId: ID, checkpoint: 3 });
+    expect(t.txSysId).toBeUndefined();
+    expect(t.ran).toEqual([]);
+    expect(t.notes).toContain('rules_denied');
+  });
+
+  it('a janela de transações filtra pelo registro (mais jobs e Scripts - Background) e avisa quando bate no limite', async () => {
+    const noise = Array.from({ length: 300 }, (_, i) => tx({ sys_id: `n${i}`, sys_created_on: shift(AT, -4), url: formUrl(`${i}`.padStart(32, 'd')), response_time: '100' }));
+    const c = base({ tx: [...noise, tx({ sys_id: 'T1', sys_created_on: shift(AT, 1), response_time: '650' })] });
+    const t = await saveTiming(c, { table: 'incident', sysId: ID, checkpoint: 3 });
+    // 300 salvamentos de outros registros nos mesmos segundos: antes enchiam o limite (200) e a transação certa não vinha.
+    expect(t.txSysId).toBe('T1');
+    expect(t.notes).not.toContain('tx_window_cut');
+    const q = c.log.find((r) => r.table === 'syslog_transaction')!.query;
+    expect(q).toContain(`urlLIKE${ID}^ORurlSTARTSWITHJOB:^ORurlLIKE/sys.scripts.do`);
+    // No limite mesmo com o filtro (200 jobs na janela): a fonte fica como incompleta e a nota avisa.
+    const jobs = Array.from({ length: 200 }, (_, i) => tx({ sys_id: `j${i}`, url: `JOB: rotina ${i}`, sys_created_by: 'system', sys_created_on: shift(AT, -4), response_time: '10' }));
+    const cut = await saveTiming(base({ tx: [...jobs, tx({ sys_id: 'T1', sys_created_on: shift(AT, 1), response_time: '650' })] }), { table: 'incident', sysId: ID, checkpoint: 3 });
+    expect(cut.notes).toContain('tx_window_cut');
+    expect(cut.slow).toContain('syslog_transaction');
+  });
+
+  it('filtro pela URL barrado (Query ACL): cai na janela sem o filtro e a fonte não fica como negada', async () => {
+    const rows = [tx({ sys_id: 'T1', sys_created_on: shift(AT, 1), response_time: '650' })];
+    const c = base({ tx: rows });
+    c.respond('syslog_transaction', (req) => (req.query.includes('urlLIKE') ? { rows: [], status: 403, access: 'no_filter' } : filterRows(rows, req.query)));
+    const t = await saveTiming(c, { table: 'incident', sysId: ID, checkpoint: 3 });
+    expect(t.txSysId).toBe('T1');
+    expect(t.denied).toEqual([]);
+    expect(t.notes).not.toContain('tx_denied');
   });
 
   it('transação não achada (expirou): sem_dado com texto honesto', async () => {

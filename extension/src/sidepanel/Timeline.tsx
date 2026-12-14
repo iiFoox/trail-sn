@@ -6,7 +6,7 @@ import { Glyph } from '../shared/icons';
 import { send } from '../shared/messages';
 import { trackedTab } from '../shared/tabRef';
 import { getPrefs } from '../shared/prefs';
-import { parts, plural, refLink } from './Result';
+import { parts, plural, refLink } from './format';
 import { Val } from './Val';
 import { ErrorMsg } from './ErrorMsg';
 import { friendlyError } from '../shared/errors';
@@ -31,7 +31,7 @@ function short(v: string, empty: string): string {
 }
 
 /** Linha do tempo do registro inteiro: gravações, por onde entraram e os campos de cada uma. */
-export function RecordTimeline({ origin, table, sysId, onField }: { origin: string; table: string; sysId: string; onField: (field: string) => void }) {
+export function RecordTimeline({ origin, table, sysId, onField, advanced = false }: { origin: string; table: string; sysId: string; onField: (field: string) => void; /** Modo avançado: mostra "N chamadas em X ms". */ advanced?: boolean }) {
   const [data, setData] = useState<TL>();
   const [err, setErr] = useState<string>();
   const [shown, setShown] = useState(PAGE);
@@ -43,13 +43,15 @@ export function RecordTimeline({ origin, table, sysId, onField }: { origin: stri
   useEffect(() => {
     setData(undefined); setErr(undefined); setShown(PAGE);
     if (isDemo) { const id = setTimeout(() => setData(demoTimeline()), 450); return () => clearTimeout(id); }
+    // Marca de "ainda vale" (como na aba Flows): a resposta de um registro anterior, chegando atrasada, não sobrescreve a nova.
+    let alive = true;
     send<TL & { error?: string }>({ type: 'timeline', origin, tabId: trackedTab(), target: { table, sysId } })
-      .then((r) => (r?.error ? setErr(r.error) : setData(r)))
-      .catch((e: Error) => setErr(e.message));
-    return undefined;
+      .then((r) => { if (!alive) return; if (r?.error) setErr(r.error); else if (r && Array.isArray(r.saves)) setData(r); else setErr(''); })
+      .catch((e: Error) => { if (alive) setErr(e.message); });
+    return () => { alive = false; };
   }, [origin, table, sysId]);
 
-  if (err) return <div class="notice bad small"><ErrorMsg msg={err} text={fmt(P.tlError, { msg: friendlyError(err, getPrefs().lang) })} /></div>;
+  if (err !== undefined) return <div class="notice bad small"><ErrorMsg msg={err} text={fmt(P.tlError, { msg: friendlyError(err, getPrefs().lang) })} /></div>;
   if (!data) return <div class="card"><div class="row"><span class="spin" /> <span class="muted">{P.tlLoading}</span></div><div class="skeleton" /><div class="skeleton" style="width:70%" /></div>;
   // Sem leitura de sys_audit: a tela diz que a auditoria não está disponível, em vez de "nenhuma alteração".
   const noAudit = data.auditDenied ? (
@@ -94,7 +96,7 @@ export function RecordTimeline({ origin, table, sysId, onField }: { origin: stri
       </ol>
       {filtered.length > shown && <button class="btn sm" onClick={() => setShown(shown + PAGE)}>{fmt(P.tlMore, { n: Math.min(PAGE, filtered.length - shown) })}</button>}
       {data.truncated && <div class="muted small">{P.tlTruncated}</div>}
-      <div class="muted small" style="text-align:center">{fmt(t(getPrefs().lang).timing, { calls: data.timing.calls, ms: data.timing.totalMs })}</div>
+      {advanced && <div class="muted small" style="text-align:center">{fmt(t(getPrefs().lang).timing, { calls: data.timing.calls, ms: data.timing.totalMs })}</div>}
     </div>
   );
 }

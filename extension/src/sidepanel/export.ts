@@ -2,7 +2,7 @@ import type { Change, Investigation } from '@trail/core';
 import { fmt, t } from '../shared/i18n';
 import { getPrefs } from '../shared/prefs';
 import { recordLink } from '../shared/instances';
-import { factText, fieldName, localizeTimes, parts, traceTitle, valueLabel, when } from './Result';
+import { factText, fieldName, localizeTimes, parts, stamp, traceTitle, tzLabel, valueLabel, when } from './format';
 import { looksLong } from '../shared/diff';
 import { handoff } from '../shared/handoff';
 import { displayTimeZone } from '../shared/tz';
@@ -64,7 +64,9 @@ export function fullReport(r: Investigation, c: Change, origin: string): string 
   }
   if (r.gaps.length) { L.push(''); L.push(`${P.rpDenied}: ${r.gaps.map((g) => gapLabel(g, getPrefs().lang)).join(', ')}`); }
   L.push('');
-  L.push(fmt(P.rpFooter, { when: new Date().toLocaleString(getPrefs().lang === 'en' ? 'en-US' : 'pt-BR') }));
+  // O texto vai para um chamado, longe do painel: diz em que fuso os horários estão.
+  L.push(`${P.rpTz}: ${tzLabel(new Date(c.at.replace(' ', 'T') + 'Z'))}`);
+  L.push(fmt(P.rpFooter, { when: stamp(new Date()) }));
   return L.join('\n');
 }
 

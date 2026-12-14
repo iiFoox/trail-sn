@@ -5,6 +5,11 @@
  * Expõe: g_ck (X-UserToken), usuário/idioma da sessão, g_form.getTableName()/getUniqueValue() no UI16.
  */
 (() => {
+  // Uma cópia anterior deste script (de antes de a extensão ser atualizada ou recarregada) pode seguir viva na aba,
+  // respondendo com o código antigo. Ela solta os ouvintes e o relógio antes de esta assumir, como o content script
+  // faz com trail:dispose-content.
+  document.dispatchEvent(new Event('trail:dispose-page'));
+
   const w = window as unknown as {
     g_ck?: string;
     g_lang?: string;
@@ -108,7 +113,10 @@
     for (const n of safe(() => g.getFieldNames?.()) ?? []) names.add(n);
     const prefix = `element.${table}.`;
     for (const el of document.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`)) names.add(el.id.slice(prefix.length));
-    const fields = [...names].filter((f) => /^[a-z0-9_]+$/.test(f) && !f.startsWith('sys_')).slice(0, 300).map((f) => stateOf(f, table));
+    // Campos sys_* entram quando estão de fato no formulário (sys_domain, sys_class_name, sys_created_on postos no
+    // layout): o que os identifica é a caixa do campo no DOM. Os demais sys_* (controles internos do g_form) ficam fora.
+    const onLayout = (f: string) => !f.startsWith('sys_') || !!document.getElementById(`${prefix}${f}`);
+    const fields = [...names].filter((f) => /^[a-z0-9_]+$/.test(f) && onLayout(f)).slice(0, 300).map((f) => stateOf(f, table));
     const out = { id: req.id, table, sysId: safe(() => g.getUniqueValue?.()), fields };
     document.dispatchEvent(new CustomEvent('trail:form-states', { detail: JSON.stringify(out) }));
   }
@@ -126,4 +134,15 @@
   const recheck = (): void => { if (document.visibilityState === 'visible' && w.g_ck !== lastToken) publish(); };
   document.addEventListener('visibilitychange', recheck);
   window.addEventListener('focus', recheck);
+  // Uma cópia nova chegou (trail:dispose-page, despachado por ela ao carregar): esta para de responder.
+  const disposePage = (): void => {
+    clearInterval(timer);
+    document.removeEventListener('trail:request-field-state', fieldState);
+    document.removeEventListener('trail:request-form-states', formStates);
+    document.removeEventListener('trail:request-context', publish);
+    document.removeEventListener('visibilitychange', recheck);
+    window.removeEventListener('focus', recheck);
+    document.removeEventListener('trail:dispose-page', disposePage);
+  };
+  document.addEventListener('trail:dispose-page', disposePage);
 })();

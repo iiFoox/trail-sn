@@ -76,6 +76,8 @@ export function SaveTimingCard({ r, c, origin }: { r: Investigation; c: Change; 
           ))}
         </Fold>
       )}
+      {/* A janela de transações bateu no limite: a deste salvamento pode ter ficado de fora. */}
+      {Array.isArray(res.notes) && res.notes.includes('tx_window_cut') && <div class="li"><span class="ck w">!</span><span class="grow small">{U.saveTxCut}</span></div>}
       {res.txSysId && <div class="pad small"><a href={recordLink(origin, 'syslog_transaction', res.txSysId)} target="_blank" rel="noreferrer">{Glyph.open} {U.saveOpenTx}</a></div>}
     </div>
   );

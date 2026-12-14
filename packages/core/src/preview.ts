@@ -35,6 +35,11 @@ export interface PreviewStep {
 export interface ChangePreview {
   /** Fontes que não responderam (prazo, 5xx, página de login): a prévia pode estar incompleta. */
   missing?: string[];
+  /**
+   * Fontes de automação que recusaram a leitura (403 ou filtro barrado): o que vem delas ficou fora da prévia. Com
+   * `sys_script` aqui, "nada roda" quer dizer "sem acesso às regras".
+   */
+  denied?: string[];
   table: string;
   sysId: string;
   field: string;
@@ -57,6 +62,8 @@ export interface ChangePreview {
 }
 
 type Q = (table: string, query: string, fields: string[], limit: number) => Promise<Row[]>;
+/** Fontes de automação da prévia: a recusa de uma delas vira lacuna (`denied`). As de rótulos e nomes não entram. */
+const AUTOMATION_TABLES = ['sys_db_object', 'sys_script', 'sys_script_client', 'sys_ui_policy', 'dl_definition_rel_match', 'dl_definition_rel_set', 'sysrule_assignment', 'sys_hub_trigger_instance_v2', 'sys_hub_action_instance_v2'] as const;
 
 export async function previewChange(client: RestClient, target: { table: string; sysId: string; field: string; value: string; language?: string; user?: { name?: string; sysId?: string } }): Promise<ChangePreview> {
   const started = Date.now();
@@ -275,5 +282,5 @@ export async function previewChange(client: RestClient, target: { table: string;
   for (const st of [...steps, ...uncertain]) for (const w of st.writes) (wanted[w.field] ??= []).push(w.value);
   const names = await resolveDisplay(q, tables, wanted, target.language);
   const fieldLabels = names.fields, valueLabels = names.values, refTables = names.refs;
-  return { table, sysId, field, from, to: value, steps, uncertain, result, skipped, fieldLabels, valueLabels, refTables, ...(fails.missing().length ? { missing: fails.missing() } : {}), timing: { totalMs: Date.now() - started, calls: client.calls - calls0 } };
+  return { table, sysId, field, from, to: value, steps, uncertain, result, skipped, fieldLabels, valueLabels, refTables, ...(fails.missing().length ? { missing: fails.missing() } : {}), ...(fails.denied(AUTOMATION_TABLES).length ? { denied: fails.denied(AUTOMATION_TABLES) } : {}), timing: { totalMs: Date.now() - started, calls: client.calls - calls0 } };
 }

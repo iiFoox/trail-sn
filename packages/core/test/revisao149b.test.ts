@@ -140,12 +140,21 @@ describe('3. gravação num GlideRecord de outra tabela não é gravação no re
   const TABLES = ['incident', 'task'];
   const SLA = "var gr = new GlideRecord('task_sla'); gr.addQuery('task', current.sys_id); gr.query(); while (gr.next()) { gr.setValue('state', 3); gr.stage = 'cancelled'; gr.update(); }";
 
-  it('com a hierarquia, gr.setValue e gr.campo = em GlideRecord de outra tabela não contam; sem ela, fica como antes', () => {
+  it('com a hierarquia, gr.setValue e gr.campo = em GlideRecord de outra tabela não contam', () => {
     expect(writesOf(SLA, 'state', TABLES)!.writes).toHaveLength(0);
     expect(writesOf(SLA, 'stage', TABLES)!.writes).toHaveLength(0);
-    expect(writesOf(SLA, 'state')!.writes).toHaveLength(1);
     expect(writtenFields(SLA, undefined, TABLES)).toEqual([]);
-    expect(writtenFields(SLA)).toEqual(['state']);
+  });
+
+  // Revisão da 1.4.10: num script que tem `current`, o GlideRecord que não reabre o registro atual é outro registro,
+  // com ou sem a hierarquia (antes, sem ela, contava). Em script sem `current` (job), sem a hierarquia fica como antes.
+  it('sem a hierarquia: script com current descarta o outro registro; script sem current fica como antes', () => {
+    expect(writesOf(SLA, 'state')!.writes).toHaveLength(0);
+    expect(writtenFields(SLA)).toEqual([]);
+    const job = "var gr = new GlideRecord('task_sla'); gr.query(); while (gr.next()) { gr.setValue('state', 3); gr.update(); }";
+    expect(writesOf(job, 'state')!.writes).toHaveLength(1);
+    expect(writtenFields(job)).toEqual(['state']);
+    expect(writesOf(job, 'state', TABLES)!.writes).toHaveLength(0);
   });
 
   it('o próprio registro reaberto por GlideRecord continua contando (padrão do F1-SEQ)', () => {

@@ -202,7 +202,17 @@ export interface UnauditedEvent {
   candidates?: { name: string; at: string; sysId?: string }[];
 }
 
-export type AccessState = 'ok' | 'denied' | 'empty' | 'no_filter' | 'timeout' | 'unknown';
+/**
+ * Estado de uma fonte depois de uma consulta. `expired`: a instância respondeu 401 mesmo depois de renovar o token, ou
+ * seja, a sessão acabou. Não é falta de permissão (`denied`, 403): a fonte volta a responder depois do login, e por isso
+ * nunca fica guardada como recusa.
+ */
+export type AccessState = 'ok' | 'denied' | 'empty' | 'no_filter' | 'timeout' | 'unknown' | 'expired';
+
+/** A fonte não respondeu (prazo, erro, sessão expirada): o resultado sem ela pode estar incompleto. Negado não entra. */
+export function unanswered(access: AccessState | undefined): boolean {
+  return access === 'timeout' || access === 'unknown' || access === 'expired';
+}
 
 export interface StaticSuspects {
   businessRules: { name: string; sysId: string; when: string; order: string; table: string }[];
@@ -287,7 +297,7 @@ export class RecordUnavailableError extends Error {
   }
 }
 
-/** Consulta do registro sem resposta útil: estourou o prazo ou veio erro que não é 401/403. */
+/** Consulta do registro sem resposta útil: estourou o prazo ou veio erro que não é 401/403 (o 401 do registro tem tratamento próprio). */
 export function recordUnanswered(access: AccessState): boolean {
   return access === 'timeout' || access === 'unknown';
 }

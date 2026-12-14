@@ -7,11 +7,11 @@ import { recordLink } from '../shared/instances';
 import { send } from '../shared/messages';
 import { trackedTab } from '../shared/tabRef';
 import { getPrefs } from '../shared/prefs';
-import { fieldName } from './Result';
+import { fieldName } from './format';
 import { Val } from './Val';
 import { ErrorMsg } from './ErrorMsg';
 import { Fold } from './Fold';
-import { Missing } from './Missing';
+import { Denied, Missing, rulesBlind } from './Missing';
 import { et } from '../shared/engineText';
 
 const P = t(getPrefs().lang).p;
@@ -51,7 +51,7 @@ export function WhatIf({ r, origin }: { r: Investigation; origin: string; field?
         {st === 'run' && <div class="li"><span class="spin" /><span class="grow muted small">{P.wiRunning}</span></div>}
         {st === 'err' && <div class="li"><span class="ck w">!</span><span class="grow">{err === P.wiSame ? err : <ErrorMsg msg={err} />}</span></div>}
       </div>
-      {st === 'done' && res && <><Missing sources={res.missing} /><Outcome res={res} r={r} origin={origin} /></>}
+      {st === 'done' && res && <><Missing sources={res.missing} /><Denied sources={res.denied} /><Outcome res={res} r={r} origin={origin} /></>}
     </div>
   );
 }
@@ -118,7 +118,9 @@ function Outcome({ res, r, origin }: { res: ChangePreview; r: Investigation; ori
   const effects = Object.entries(res.result).filter(([f]) => f !== res.field);
   return (
     <>
-      {!res.steps.length && <div class="box"><div class="li"><span class="ck">{Glyph.check}</span><span class="grow">{P.wiNothing}</span></div></div>}
+      {!res.steps.length && (rulesBlind(res.denied)
+        ? <div class="box"><div class="li"><span class="ck w">!</span><span class="grow">{t(getPrefs().lang).rulesDenied}</span></div></div>
+        : <div class="box"><div class="li"><span class="ck">{Glyph.check}</span><span class="grow">{P.wiNothing}</span></div></div>)}
       {effects.length > 0 && (
         <Fold cls="wi-result" title={P.wiResult} count={Object.keys(res.result).length} hint={Object.keys(res.result).map(fname).slice(0, 4).join(', ')}>
           {Object.entries(res.result).map(([f, x]) => (

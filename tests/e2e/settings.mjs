@@ -72,16 +72,16 @@ try {
     errors.push(`religar Animações falhou: data-motion=${out.motionOnAttr}, sync.motion=${out.motionOnSync}`);
   }
 
-  // (3) Gravar atalho: clicar em .st-key, apertar Control+Alt+K -> 'Ctrl+Alt+K' e grava panelKey;
+  // (3) Gravar atalho: clicar em .st-key, apertar Control+Alt+Shift+K -> 'Ctrl+Alt+Shift+K' (Ctrl+Alt sozinho é AltGr e é recusado) e grava panelKey;
   //     'Voltar ao padrão' -> 'Alt+Shift+P'; 'Desligar atalho' -> ''.
   await page.click('.st-key');
   await page.waitForTimeout(100);
   out.keyRecordingPrompt = (await page.textContent('.st-key'))?.trim();
-  await page.keyboard.press('Control+Alt+k');
+  await page.keyboard.press('Control+Alt+Shift+k');
   await page.waitForTimeout(200);
   out.keyRecordedText = (await page.textContent('.st-key'))?.trim();
   out.keyRecordedSync = (await readSyncPrefs())?.panelKey;
-  if (out.keyRecordedText !== 'Ctrl+Alt+K' || out.keyRecordedSync !== 'Ctrl+Alt+K') {
+  if (out.keyRecordedText !== 'Ctrl+Alt+Shift+K' || out.keyRecordedSync !== 'Ctrl+Alt+Shift+K') {
     errors.push(`gravar atalho falhou: texto="${out.keyRecordedText}", sync="${out.keyRecordedSync}"`);
   }
 
@@ -104,7 +104,7 @@ try {
     // Grava um atalho temporário para testar o clique em "Desligar atalho"
     await page.click('.st-key');
     await page.waitForTimeout(100);
-    await page.keyboard.press('Control+Alt+k');
+    await page.keyboard.press('Control+Alt+Shift+k');
     await page.waitForTimeout(200);
   }
   if (await offBtn.count()) {
@@ -117,12 +117,12 @@ try {
     }
   }
 
-  // (4) Trocar 'Onde o painel abre' para Lateral grava panelMode='side'.
-  await page.click('[role="radiogroup"][aria-label="Onde o painel abre"] button:has-text("Lateral")');
+  // (4) Trocar 'Abrir o painel em' para Lateral grava panelMode='side'.
+  await page.click('[role="radiogroup"][aria-label="Abrir o painel em"] button:has-text("Lateral")');
   await page.waitForTimeout(200);
   out.panelModeSync = (await readSyncPrefs())?.panelMode;
   if (out.panelModeSync !== 'side') {
-    errors.push(`trocar Onde o painel abre para Lateral falhou: sync.panelMode="${out.panelModeSync}"`);
+    errors.push(`trocar Abrir o painel em para Lateral falhou: sync.panelMode="${out.panelModeSync}"`);
   }
 
   // (5) Tema Claro põe data-theme='light'.

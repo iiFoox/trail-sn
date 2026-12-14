@@ -12,7 +12,7 @@
  */
 import type { RestClient } from './client/RestClient';
 import { scriptVerdict, type Env } from './scriptEval';
-import type { AccessState, Row } from './types';
+import { unanswered, type AccessState, type Row } from './types';
 import { clientScriptsHere, conditionFields, evalCondition, timedQuery, walkHierarchy, withTimeout } from './util';
 import { resolveDisplay } from './display';
 
@@ -174,7 +174,7 @@ export async function fieldStates(
   if (!wantedFields.length) return [];
   const names_ = wantedFields.map((x) => x.field);
   const access: Record<string, AccessState> = {};
-  const rank: Record<AccessState, number> = { ok: 0, empty: 1, unknown: 2, timeout: 3, no_filter: 4, denied: 5 };
+  const rank: Record<AccessState, number> = { ok: 0, empty: 1, unknown: 2, timeout: 3, expired: 4, no_filter: 5, denied: 6 };
   const note = (t: string, a: AccessState) => { const prev = access[t]; if (!prev || rank[a] > rank[prev]) access[t] = a; };
   // Cada fonte é opcional: negada, vazia ou lenta vira lacuna, nunca erro. Estourou o prazo: tenta mais uma vez.
   const q = async (t: string, query: string, fields: string[], limit: number, track = true): Promise<Row[]> => {
@@ -216,7 +216,7 @@ export async function fieldStates(
   const depth = (t: string | undefined) => { const i = tables.indexOf(t ?? ''); return i < 0 ? 99 : i; };
   const dictionaryHidden = !dictAll.length && access.sys_dictionary === 'empty';
   const denied = Object.entries(access).filter(([, a]) => a === 'denied' || a === 'no_filter').map(([t]) => t);
-  const slow = Object.entries(access).filter(([, a]) => a === 'timeout' || a === 'unknown').map(([t]) => t);
+  const slow = Object.entries(access).filter(([, a]) => unanswered(a)).map(([t]) => t);
   const limited = dictionaryHidden || FORM_SOURCES.some((t) => denied.includes(t));
   const nowOf = (cond: string | undefined) => {
     const fs = conditionFields(cond);

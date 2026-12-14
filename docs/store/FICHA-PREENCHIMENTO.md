@@ -1,19 +1,24 @@
-# Ficha de preenchimento das lojas (Trail 1.4.9)
+# Ficha de preenchimento das lojas (Trail 1.4.10)
 
 Tudo pronto para copiar e colar, campo por campo. Os textos estão em texto puro, porque as lojas não aceitam markdown.
-Arquivos: pacote de loja `packages/trail-chrome-1.4.9.zip` (serve para Chrome e Edge); pacote da pasta carregada manualmente `packages/trail-extensao-1.4.9.zip`; imagens nesta pasta (`docs/store/`).
+Arquivos: pacote de loja `packages/trail-chrome-1.4.10.zip` (serve para Chrome e Edge); pacote da pasta carregada manualmente `packages/trail-extensao-1.4.10.zip`; imagens nesta pasta (`docs/store/`).
 
 | Campo | Arquivo | Tamanho | Chrome | Edge |
 |---|---|---|---|---|
-| Pacote da loja | `packages/trail-chrome-1.4.9.zip` | 311.585 bytes | obrigatório | obrigatório |
-| Pasta empacotada para instalação manual | `packages/trail-extensao-1.4.9.zip` | 313.311 bytes | não enviar | não enviar |
+| Pacote da loja | `packages/trail-chrome-1.4.10.zip` | 319.915 bytes | obrigatório | obrigatório |
+| Pasta empacotada para instalação manual | `packages/trail-extensao-1.4.10.zip` | 320.131 bytes | não enviar | não enviar |
 | Logo da loja | `logo-300.png` | 300×300 | — (usa o ícone do pacote) | obrigatório |
 | Capturas de tela | `shot-1-resposta.png` … `shot-5-flows.png` | 1280×800 | 1 a 5 | 1 a 6 |
 | Bloco promocional pequeno | `tile-440x280.png` | 440×280 | obrigatório | opcional |
 
 O nome localizado (`Trail — Perícia de registros ServiceNow` / `Trail — ServiceNow Record Forensics`) e a descrição curta vêm do próprio pacote no Chrome. No Edge, use os campos abaixo.
 
-## Notas da versão 1.4.9
+## Notas da versão 1.4.10
+PT: Mais precisão e acabamento. Datas de outro ano agora mostram o ano. O tempo de salvamento deixa de listar jobs que não são do registro, e a simulação inclui flows com gatilho "muda" e "muda de". Quando falta acesso às regras, o painel diz isso em vez de "nenhum", e sessão expirada pede novo login em todas as fontes. No painel: um único bloco de avisos, Esc num campo de texto não fecha mais o painel, setas só agem na barra de abas e na lista do histórico, confirmação antes de desconectar uma instância, aviso para reconectar quando a permissão é retirada, e fuso horário indicado no PDF e no CSV. O atalho do painel recusa combinações do navegador e do AltGr. Nenhuma permissão nova.
+
+EN: More precision and polish. Dates from another year now show the year. Save timing no longer lists jobs that do not belong to the record, and the simulation includes flows triggered by "changes" and "changes from". When rule access is missing, the panel says so instead of "none", and an expired session asks you to sign in again for every source. In the panel: a single block of notices, Esc in a text field no longer closes the panel, arrow keys act only on the tab bar and the history list, a confirmation before disconnecting an instance, a prompt to reconnect when the permission is removed, and the time zone shown in the PDF and the CSV. The panel shortcut refuses browser and AltGr combinations. No new permissions.
+
+## Notas da versão 1.4.9 (anterior)
 PT: Mais precisão e um painel mais claro no que diz. Registros com mais de mil linhas de auditoria agora mostram a mudança mais recente de verdade, e a linha do tempo busca as transações das gravações mais novas. Gravações seguidas no mesmo segundo, comuns em integrações, aparecem todas, com quem gravou. Sessão expirada pede novo login em vez de dizer que o registro não existe, e trocar de usuário não reaproveita o acesso do anterior. No painel: botões para tentar de novo e para cancelar uma análise, aviso de boas-vindas uma única vez, tema claro sem clarão escuro ao abrir, arrasto que acompanha o ponteiro com a página em zoom e melhor uso pelo teclado. Não pede permissão nova.
 
 EN: More precise, and a panel that is clearer about what it says. Records with more than a thousand audit lines now show the truly latest change, and the timeline looks up the transactions of the most recent saves. Back-to-back saves in the same second, common with integrations, are all listed, with who saved. An expired session asks you to sign in again instead of saying the record does not exist, and switching users no longer reuses the previous user's access. In the panel: buttons to retry and to cancel an analysis, the welcome note shown only once, light theme with no dark flash on open, dragging that follows the pointer when the page is zoomed, and better keyboard use. No new permission is requested.

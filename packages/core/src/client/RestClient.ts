@@ -74,7 +74,10 @@ export interface RestClient {
 /** Interpreta o status HTTP e o corpo no estado de acesso. Confirmado na Fase 0 (ver arquitetura). */
 export function classifyAccess(status: number, rows: Row[], body?: string): AccessState {
   if (status === 403 && body && /Field\(s\) present in the query/i.test(body)) return 'no_filter';
-  if (status === 403 || status === 401) return 'denied';
+  if (status === 403) return 'denied';
+  // 401 (depois da renovação do token) é sessão expirada, não recusa: quem lê avisa para entrar de novo, e a fonte não
+  // fica guardada como negada. Antes saía como 'denied' e a tela dizia "sem permissão" para quem só perdeu a sessão.
+  if (status === 401) return 'expired';
   if (status >= 200 && status < 300) return rows.length ? 'ok' : 'empty';
   return 'unknown';
 }

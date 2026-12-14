@@ -3,7 +3,7 @@ import { documentation, fieldLabels, languageRank, refTexts } from './display';
 import { fieldPair, parseSubmit } from './txLog';
 import { historyToAudit } from './history';
 import { RecordNotFoundError, RecordUnavailableError, recordUnanswered, type AccessState, type Row, type Target } from './types';
-import { failureLog, isFormSubmitFor, isWorkspaceAction, shift, toMs, uiActionMatches, uiActionQuery, uiActionRef, timedQuery, walkHierarchy, withTimeout } from './util';
+import { ASYNC_JOB, asyncRuleOf, failureLog, isFormSubmitFor, isWorkspaceAction, recordTxFilter, shift, toMs, uiActionMatches, uiActionQuery, uiActionRef, timedQuery, walkHierarchy, withTimeout } from './util';
 
 /**
  * Linha do tempo do registro inteiro: cada gravação (checkpoint da auditoria) com quem gravou,
@@ -54,8 +54,16 @@ export interface Timeline {
 const JOURNAL = new Set(['work_notes', 'comments', 'comments_and_work_notes']);
 const MAX_AUDIT = 600;
 const MAX_TX_SAVES = 30;
-/** Prefixo da transação de uma regra de negócio assíncrona no log de transações. */
-const ASYNC_JOB = 'JOB: ASYNC: ';
+/** Transações lidas por janela de gravações; no limite, a linha do tempo avisa que o log de transações veio cortado. */
+const TX_WINDOW_LIMIT = 200;
+/** Envios de formulário lidos quando não há auditoria nem histórico. */
+const TX_FORMS_LIMIT = 200;
+/**
+ * Até onde a reconstrução pelos envios de formulário volta no tempo quando a auditoria NÃO RESPONDEU (dias). A consulta
+ * filtra pela URL (sem índice) e a instância já está lenta: varrer a vida toda do registro só piorava. Quando a
+ * auditoria é negada (o caminho normal de quem não é admin), vale a retenção do log de transações.
+ */
+const TX_FALLBACK_DAYS_AFTER_TIMEOUT = 7;
 /** Nomes de regras assíncronas lidos para conferir os jobs da janela (só o nome; uma hierarquia tem poucas dezenas). */
 const ASYNC_RULES_LIMIT = 200;
 
@@ -112,11 +120,20 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
   if (!audit.length && (auditRes.access === 'denied' || auditRes.access === 'timeout') && rec.sys_created_on) {
     const fieldsTx = ['url', 'type', 'sys_created_on', 'start_process_at', 'sys_created_by'];
     const to = shift(rec.sys_updated_on || rec.sys_created_on, 60);
-    const first = await timedQuery(client, { table: 'syslog_transaction', query: `urlLIKE${sysId}^type=form^sys_created_on>=${rec.sys_created_on}^sys_created_on<=${to}^ORDERBYsys_created_on`, fields: fieldsTx, limit: 200 }, timeout);
+    // A janela não é mais a vida toda do registro: fica nos últimos dias antes da última gravação. Com a auditoria
+    // negada, os dias da retenção do log (antes disso não há linha para achar). Com a auditoria sem resposta, só 7 dias:
+    // a instância já está lenta, e a lacuna continua avisada (sys_audit em `missing`).
+    const days = auditRes.access === 'timeout' ? Math.min(TX_FALLBACK_DAYS_AFTER_TIMEOUT, opts.retentionDays ?? 56) : opts.retentionDays ?? 56;
+    const floor = shift(to, -days * 86400);
+    const from = floor > rec.sys_created_on ? floor : rec.sys_created_on;
+    const first = await timedQuery(client, { table: 'syslog_transaction', query: `urlLIKE${sysId}^type=form^sys_created_on>=${from}^sys_created_on<=${to}^ORDERBYsys_created_on`, fields: fieldsTx, limit: TX_FORMS_LIMIT }, timeout);
     let rows = first.rows;
+    // No limite: há mais envios do que os lidos (os mais novos ficaram de fora), e a linha do tempo avisa.
+    if (rows.length >= TX_FORMS_LIMIT) fails.mark('syslog_transaction');
     // Filtro pela URL barrado para o usuário: janela de datas, que a instância aceita, e o sys_id conferido aqui.
     if (first.access === 'no_filter') {
-      const byWindow = await timedQuery(client, { table: 'syslog_transaction', query: `sys_created_on>=${rec.sys_created_on}^sys_created_on<=${to}^ORDERBYsys_created_on`, fields: fieldsTx, limit: 1000 }, timeout);
+      const byWindow = await timedQuery(client, { table: 'syslog_transaction', query: `sys_created_on>=${from}^sys_created_on<=${to}^ORDERBYsys_created_on`, fields: fieldsTx, limit: 1000 }, timeout);
+      if (byWindow.rows.length >= 1000) fails.mark('syslog_transaction');
       rows = byWindow.rows.filter((x) => x.type === 'form' && (x.url ?? '').includes(sysId));
     }
     const built: Row[] = [];
@@ -191,8 +208,25 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
   const recent = cps.slice(0, MAX_TX_SAVES).map((cp) => byCp.get(cp)![0]!.sys_created_on ?? '').filter(Boolean);
   const windows = merge(recent.map((at) => ({ from: shift(at, -3), to: shift(at, 3) })));
   // `merge` devolve as janelas da mais antiga para a mais nova: ficam as 10 mais recentes (as que aparecem no topo).
-  const tx = (await Promise.all(windows.slice(-10).map((w) =>
-    q('syslog_transaction', `sys_created_on>=${w.from}^sys_created_on<=${w.to}^ORDERBYsys_created_on`, ['sys_created_on', 'type', 'url', 'sys_created_by'], 200)))).flat();
+  // Cada janela traz só o que a classificação usa: as transações que citam este registro, os jobs e o Scripts -
+  // Background (`recordTxFilter`). Sem esse filtro vinham as transações da instância inteira e, com as janelas fundidas
+  // (até 60 s entre uma gravação e outra), o limite cortava a consulta sem aviso numa instância movimentada. A fusão
+  // fica como está: com o filtro ela não infla mais a resposta, e desfazê-la multiplicaria as consultas (ou deixaria as
+  // gravações mais antigas sem transação, já que só 10 janelas saem). No limite, a fonte entra em `missing`.
+  const txFields = ['sys_created_on', 'type', 'url', 'sys_created_by'];
+  const onlyRecord = recordTxFilter(sysId);
+  const txWindow = async (w: { from: string; to: string }): Promise<Row[]> => {
+    const range = `sys_created_on>=${w.from}^sys_created_on<=${w.to}`;
+    const wide: QueryRequest = { table: 'syslog_transaction', query: `${range}^ORDERBYsys_created_on`, fields: txFields, limit: TX_WINDOW_LIMIT };
+    let req: QueryRequest = onlyRecord ? { ...wide, query: `${range}^${onlyRecord}^ORDERBYsys_created_on` } : wide;
+    let r = await timedQuery(client, req, timeout);
+    // Filtro pela URL barrado para o usuário (Query ACL): a janela sem ele, como antes, com o mesmo aviso de corte.
+    if (onlyRecord && r.access === 'no_filter') { req = wide; r = await timedQuery(client, req, timeout); }
+    fails.note(req, r.access);
+    if (r.rows.length >= TX_WINDOW_LIMIT) fails.mark('syslog_transaction');
+    return r.rows;
+  };
+  const tx = (await Promise.all(windows.slice(-10).map(txWindow))).flat();
   const retentionMs = (opts.retentionDays ?? 56) * 864e5;
   const uiIds = [...new Set(tx.filter((t) => (t.url ?? '').includes(sysId)).map((t) => uiActionRef(t.url) ?? '').filter(Boolean))];
   const uiRows = uiActionQuery(uiIds, [target.table]) ? await q('sys_ui_action', uiActionQuery(uiIds, [target.table]), ['sys_id', 'name', 'action_name'], 30) : [];
@@ -236,7 +270,7 @@ export async function recordTimeline(client: RestClient, target: Omit<Target, 'f
     const chained = !!prevAt && Math.abs(toMs(prevAt) - toMs(at)) <= 2000 && !form && !api;
     // Job no mesmo instante não basta: a regra assíncrona tem de ser desta tabela, e o job comum tem de ter rodado como
     // quem aparece na gravação (a transação "JOB: <nome>" é criada por `system` ou pelo usuário do "executar como").
-    const async = jobs.find((t) => (t.url ?? '').startsWith(ASYNC_JOB) && !!asyncRules?.has((t.url ?? '').slice(ASYNC_JOB.length).trim()));
+    const async = jobs.find((t) => !!asyncRuleOf(t.url, asyncRules));
     const job = jobs.find((t) => !(t.url ?? '').startsWith(ASYNC_JOB) && (t.sys_created_by ?? '') === user);
     if (form) {
       const action = uiActionRef(form.url);

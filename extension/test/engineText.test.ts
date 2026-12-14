@@ -22,11 +22,11 @@ describe('textos do motor na língua da interface', () => {
     expect(engineText('frase nova do motor', 'en')).toBe('frase nova do motor');
   });
 
-  it('fontes sem leitura: o estado vira palavra e a tabela continua com o nome técnico', () => {
-    expect(gapLabel('sys_flow_context: denied', 'pt')).toBe('sys_flow_context: sem acesso');
-    expect(gapLabel('sys_flow_context: denied', 'en')).toBe('sys_flow_context: no access');
-    expect(gapLabel('syslog_transaction: timeout', 'pt')).toBe('syslog_transaction: não respondeu');
-    expect(gapLabel('sys_script: no_filter', 'en')).toBe('sys_script: filter not allowed');
+  it('fontes sem leitura: o estado vira palavra; a fonte ganha nome de gente e mantém o nome técnico entre parênteses', () => {
+    expect(gapLabel('sys_flow_context: denied', 'pt')).toBe('execuções de flows (sys_flow_context): sem acesso');
+    expect(gapLabel('sys_flow_context: denied', 'en')).toBe('flow runs (sys_flow_context): no access');
+    expect(gapLabel('syslog_transaction: timeout', 'pt')).toBe('log de transações (syslog_transaction): não respondeu');
+    expect(gapLabel('sys_script: no_filter', 'en')).toBe('business rules (sys_script): filter not allowed');
     expect(gapLabel('list_history: unavailable', 'pt')).toBe('histórico do formulário: indisponível');
     expect(gapLabel('reconstrução: valor longo cortado: aparece só o começo', 'en')).toBe('reconstruction: long value cut off: only the beginning is shown');
   });

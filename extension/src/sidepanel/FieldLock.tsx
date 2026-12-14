@@ -208,7 +208,7 @@ export function LockView({ res, origin, compact = false, quiet = false }: { res:
         <div class="notice small lk-limited">
           <div class="title">{P.lkLimitedTitle}</div>
           <div>{P.lkLimited}</div>
-          {res.denied.length > 0 && <details class="captech"><summary>{P.lkLimitedTech}</summary><code>{[...res.denied, ...(res.dictionaryHidden ? ['sys_dictionary (vazio)'] : [])].join(', ')}</code></details>}
+          {res.denied.length > 0 && <details class="captech"><summary>{P.lkLimitedTech}</summary><code>{[...res.denied, ...(res.dictionaryHidden ? [`sys_dictionary ${P.empty}`] : [])].join(', ')}</code></details>}
         </div>
       )}
       {shown.map(aspectBox)}

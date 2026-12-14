@@ -17,6 +17,8 @@ export interface TableMeta {
   incomplete?: boolean;
   /** A lista de regras bateu no limite da consulta: há regras da tabela que não foram lidas (e `incomplete` vem junto). */
   rulesCut?: boolean;
+  /** A busca dos script includes chamados pelas regras bateu no limite: algum pode não ter sido lido (`incomplete` vem junto). */
+  siCut?: boolean;
   /** Quando as regras foram lidas da instância (UTC, "AAAA-MM-DD hh:mm:ss"): o cache confere se alguma mudou depois. */
   loadedAt?: string;
   brViaSi: { br: Row; si: Row; arg?: { call: string; value?: string } }[];

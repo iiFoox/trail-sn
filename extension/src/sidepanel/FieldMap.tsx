@@ -8,10 +8,11 @@ import { send } from '../shared/messages';
 import { getPrefs } from '../shared/prefs';
 import { ErrorMsg } from './ErrorMsg';
 import { Fold } from './Fold';
-import { Missing } from './Missing';
+import { Denied, Missing, rulesBlind } from './Missing';
 import { et } from '../shared/engineText';
 
-const P = t(getPrefs().lang).p;
+const S = t(getPrefs().lang);
+const P = S.p;
 const isDemo = new URLSearchParams(location.search).has('demo');
 const LANES: MapLane[] = ['client', 'before', 'after', 'async', 'other'];
 
@@ -29,13 +30,17 @@ export function FieldMapBox({ r, origin, field }: { r: Investigation; origin: st
     } catch (e) { setErr((e as Error).message); setSt('err'); }
   };
   return (
-    <Fold cls="fmap" title={fmt(P.fmTitle, { field })} count={res?.items.length} hint={res ? (res.items.length ? undefined : P.fmNone) : P.fmShort}>
+    <Fold cls="fmap" title={fmt(P.fmTitle, { field })} count={res?.items.length} hint={res ? (res.items.length ? undefined : rulesBlind(res.denied) ? S.rulesDenied : P.fmNone) : P.fmShort}>
       {st === 'idle' && <div class="li"><span class="grow muted small">{P.fmHint}</span><button class="btn sm" onClick={run}>{Glyph.search} {P.fmRun}</button></div>}
       {st === 'run' && <div class="li"><span class="spin" /><span class="grow muted small">{P.fmRunning}</span></div>}
       {st === 'err' && <div class="li"><span class="ck w">!</span><span class="grow"><ErrorMsg msg={err} /></span></div>}
       {st === 'done' && res && <>
         <Missing sources={res.missing} />
-        {!res.items.length && <div class="li"><span class="ck">{Glyph.check}</span><span class="grow">{P.fmNone}</span></div>}
+        <Denied sources={res.denied} />
+        {/* Sem ler as regras, lista vazia não é "nenhuma automação". */}
+        {!res.items.length && (rulesBlind(res.denied)
+          ? <div class="li"><span class="ck w">!</span><span class="grow">{S.rulesDenied}</span></div>
+          : <div class="li"><span class="ck">{Glyph.check}</span><span class="grow">{P.fmNone}</span></div>)}
         {LANES.map((lane) => {
           const list = res.items.filter((i) => i.lane === lane);
           if (!list.length) return null;

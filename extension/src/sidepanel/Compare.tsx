@@ -84,6 +84,8 @@ function CompareResult({ c, originA, originB, onRetry }: { c: InstanceComparison
   const L: Record<CompareSide, string> = { a: c.a.label, b: c.b.label };
   const nc = c.notCompared.filter((x) => !c.unreachable.includes(x.side));
   const cats = str(U.cmpCat);
+  // A tabela é legível, mas não deu para procurar o artefato pelo nome do outro lado: não se afirma "só existe aqui".
+  const unchecked = c.rules.filter((x) => x.status === 'unknown' && x.unknown?.reason === 'unchecked' && !c.unreachable.includes(x.unknown.side));
   return (
     <>
       {c.unreachable.map((side) => (
@@ -104,10 +106,11 @@ function CompareResult({ c, originA, originB, onRetry }: { c: InstanceComparison
           {c.differences.map((d) => <DiffRow c={c} d={d} O={O} L={L} />)}
         </Fold>
       )}
-      {nc.length > 0 && (() => {
+      {(nc.length > 0 || unchecked.length > 0) && (() => {
         const rows = (['a', 'b'] as const).map((side) => [side, [...new Set(nc.filter((x) => x.side === side).map((x) => cats[x.what] ?? x.what))]] as const).filter(([, xs]) => xs.length > 0);
         return (
-          <Fold cls="cmp-nc" warn title={U.cmpNotCompared} count={rows.length} pill="w">
+          <Fold cls="cmp-nc" warn title={U.cmpNotCompared} count={rows.length + unchecked.length} pill="w">
+            {unchecked.map((x) => <div class="li"><span class="ck w">!</span><span class="grow small"><b>{x.name}</b> <span class="muted">· {L[x.unknown!.side]}: {U.cmpUnchecked}</span></span></div>)}
             {rows.map(([side, xs]) => <div class="li"><span class="ck w">!</span><span class="grow small"><b>{L[side]}:</b> {xs.join(', ')} <span class="muted">· {U.cmpNoAccess}</span></span></div>)}
           </Fold>
         );

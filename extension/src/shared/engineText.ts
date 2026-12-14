@@ -271,11 +271,68 @@ const STATE: Record<string, { pt: string; en: string }> = {
   timeout: { pt: 'não respondeu', en: 'did not respond' },
   no_filter: { pt: 'filtro não permitido', en: 'filter not allowed' },
   unavailable: { pt: 'indisponível', en: 'unavailable' },
+  // 401: a sessão acabou. Não é falta de permissão nem lentidão: volta a responder depois do login.
+  expired: { pt: 'sessão expirada', en: 'session expired' },
+  unknown: { pt: 'não respondeu', en: 'did not respond' },
+};
+
+/** Nome de gente das fontes mais comuns; o nome técnico continua junto, entre parênteses (é o que o administrador libera). */
+const SOURCE: Record<string, { pt: string; en: string }> = {
+  list_history: { pt: 'histórico do formulário', en: 'form history' },
+  sys_audit: { pt: 'auditoria', en: 'audit' },
+  sys_history_set: { pt: 'histórico guardado do registro', en: 'stored record history' },
+  sys_history_line: { pt: 'histórico guardado do registro', en: 'stored record history' },
+  syslog_transaction: { pt: 'log de transações', en: 'transaction log' },
+  syslog: { pt: 'log do sistema', en: 'system log' },
+  sysevent: { pt: 'eventos', en: 'events' },
+  sysevent_script_action: { pt: 'script actions', en: 'script actions' },
+  sys_script: { pt: 'regras de negócio', en: 'business rules' },
+  sys_script_include: { pt: 'script includes', en: 'script includes' },
+  sys_script_client: { pt: 'client scripts', en: 'client scripts' },
+  sys_ui_policy: { pt: 'UI policies', en: 'UI policies' },
+  sys_ui_policy_action: { pt: 'ações das UI policies', en: 'UI policy actions' },
+  sys_data_policy2: { pt: 'data policies', en: 'data policies' },
+  sys_ui_action: { pt: 'botões (UI actions)', en: 'buttons (UI actions)' },
+  sysauto_script: { pt: 'jobs agendados', en: 'scheduled jobs' },
+  sys_flow_context: { pt: 'execuções de flows', en: 'flow runs' },
+  sys_hub_flow: { pt: 'flows', en: 'flows' },
+  sys_hub_action_instance_v2: { pt: 'passos dos flows', en: 'flow steps' },
+  wf_context: { pt: 'execuções de workflows', en: 'workflow runs' },
+  wf_workflow: { pt: 'workflows', en: 'workflows' },
+  sysrule_assignment: { pt: 'regras de atribuição', en: 'assignment rules' },
+  dl_definition: { pt: 'data lookups', en: 'data lookups' },
+  dl_definition_rel_set: { pt: 'data lookups', en: 'data lookups' },
+  sys_import_set_row: { pt: 'linhas de importação', en: 'import rows' },
+  sys_transform_map: { pt: 'transform maps', en: 'transform maps' },
+  sys_transform_entry: { pt: 'transform maps', en: 'transform maps' },
+  sys_dictionary: { pt: 'dicionário', en: 'dictionary' },
+  sys_dictionary_override: { pt: 'dicionário da tabela', en: 'table dictionary' },
+  sys_documentation: { pt: 'rótulos dos campos', en: 'field labels' },
+  sys_choice: { pt: 'opções das listas', en: 'choice lists' },
+  sys_db_object: { pt: 'hierarquia das tabelas', en: 'table hierarchy' },
+  sys_user: { pt: 'usuários', en: 'users' },
+  sys_security_acl: { pt: 'regras de acesso (ACL)', en: 'access rules (ACL)' },
+  sys_update_version: { pt: 'versões salvas', en: 'saved versions' },
+  sys_auto_flush: { pt: 'retenção dos rastros', en: 'trace retention' },
+  sysevent_email_action: { pt: 'notificações', en: 'notifications' },
+  contract_sla: { pt: 'SLAs', en: 'SLAs' },
 };
 
 /**
- * Item da lista "Fontes sem leitura" (`<fonte>: <estado>` ou `reconstrução: <frase>`). O nome da tabela continua
- * técnico (é o que o administrador precisa para liberar a leitura); o estado vira palavra.
+ * Uma fonte com nome de gente e o nome técnico entre parênteses: "log de transações (syslog_transaction)". O histórico
+ * do formulário não é tabela e fica só com o nome; fonte que o painel não conhece sai como veio.
+ */
+export function sourceLabel(source: string, lang: Lang): string {
+  const known = Object.prototype.hasOwnProperty.call(SOURCE, source) ? SOURCE[source] : undefined;
+  if (!known) return source;
+  const name = known[lang === 'en' ? 'en' : 'pt'];
+  return source === 'list_history' ? name : `${name} (${source})`;
+}
+
+/**
+ * Item da lista "Fontes sem leitura" (`<fonte>: <estado>` ou `reconstrução: <frase>`). A fonte ganha nome de gente e
+ * mantém o nome técnico entre parênteses (é o que o administrador precisa para liberar a leitura); o estado vira
+ * palavra. Estado que o painel ainda não conhece sai com o texto que veio.
  */
 export function gapLabel(gap: string, lang: Lang): string {
   const i = gap.indexOf(': ');
@@ -283,9 +340,8 @@ export function gapLabel(gap: string, lang: Lang): string {
   const source = gap.slice(0, i), rest = gap.slice(i + 2);
   // A reconstrução junta as suas lacunas com "; " (investigate.ts, `txChanges`): cada uma é uma frase.
   if (source === 'reconstrução') return `${lang === 'en' ? 'reconstruction' : source}: ${rest.split('; ').map((g) => engineText(g, lang)).join('; ')}`;
-  const name = source === 'list_history' ? (lang === 'en' ? 'form history' : 'histórico do formulário') : source;
-  const state = STATE[rest];
-  return `${name}: ${state ? state[lang === 'en' ? 'en' : 'pt'] : rest}`;
+  const state = Object.prototype.hasOwnProperty.call(STATE, rest) ? STATE[rest] : undefined;
+  return `${sourceLabel(source, lang)}: ${state ? state[lang === 'en' ? 'en' : 'pt'] : engineText(rest, lang)}`;
 }
 
 /** A frase do motor na língua escolhida nas preferências (para os componentes, que não carregam a língua consigo). */

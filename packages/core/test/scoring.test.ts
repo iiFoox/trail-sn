@@ -36,6 +36,7 @@ describe('utilitários', () => {
     expect(classifyAccess(200, [])).toBe('empty');
     expect(classifyAccess(403, [], '{"error":{"message":"Insufficient rights"}}')).toBe('denied');
     expect(classifyAccess(403, [], '{"error":{"detail":"Field(s) present in the query do not have permission"}}')).toBe('no_filter');
-    expect(classifyAccess(401, [])).toBe('denied');
+    // 401 é sessão expirada, não recusa (revisão da 1.4.10).
+    expect(classifyAccess(401, [])).toBe('expired');
   });
 });

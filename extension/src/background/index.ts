@@ -4,11 +4,29 @@
  * Nenhum estado em memória que importe: o worker pode ser encerrado a qualquer momento.
  */
 import { FetchRestClient, forgetInstanceCaches, detectAccess, fetchRetention, fetchTokenFromHtml, investigate, batchItemFrom, fieldMap, previewChange, recordTimeline, scanTableConflicts, type AccessReport, type BatchItem, type MetaCache, type TableMeta, recordFlows, tableAutomations, fieldState, fieldStates, fieldRules, simulateValue, saveTiming, visibility, findUsers, compareInstances, recordVersions, versionPayloads, resolveDotWalk, DOT_PATH } from '@trail/core';
-import { addInstance, INSTANCES_KEY, isEnabled, listInstances, looksLikeServiceNow, removeInstance } from '../shared/instances';
+import { addInstance, hasHostPermission, INSTANCES_KEY, isEnabled, listInstances, looksLikeServiceNow, removeInstance, SCRIPT_ID_PREFIX, scriptId } from '../shared/instances';
 import { loadPrefs, PREFS_KEY, savePrefs, type PanelMode } from '../shared/prefs';
 import { normalizeInstanceLanguage, storageKey, type Message, type PageContext, type ProbeResult, type TabState } from '../shared/messages';
 
 const session = chrome.storage.session;
+
+/** Metadados guardados na sessão (regras, scripts e colunas das tabelas): só economia, podem sair a qualquer momento. */
+async function dropMetaCaches(): Promise<void> {
+  const all = await session.get(null).catch(() => ({} as Record<string, unknown>));
+  const cached = Object.keys(all).filter((k) => k.startsWith('meta:') || k.startsWith('meta|'));
+  if (cached.length) await session.remove(cached).catch(() => undefined);
+}
+/**
+ * Grava na sessão o que não pode derrubar uma análise se não couber (token, relatório de acesso, retenção, idioma,
+ * cache). Com a sessão cheia (cota de 10 MB), os metadados guardados saem e a gravação é tentada de novo; se ainda
+ * assim não couber, o dado só deixa de ficar guardado. Antes a gravação estourava e virava erro da análise.
+ */
+async function sessionPut(items: Record<string, unknown>): Promise<boolean> {
+  try { await session.set(items); return true; } catch {
+    await dropMetaCaches();
+    return session.set(items).then(() => true, () => false);
+  }
+}
 
 declare const __TRAIL_BUILD_ID__: string;
 
@@ -78,7 +96,7 @@ async function openWindow(): Promise<void> {
   const w = await chrome.windows.create({ url, type: 'popup', ...bounds, focused: true })
     .catch(() => chrome.windows.create({ url, type: 'popup', width: bounds.width, height: bounds.height, focused: true }))
     .catch(() => chrome.windows.create({ url, type: 'popup', focused: true }));
-  if (w?.id !== undefined) await session.set({ [WINDOW_KEY]: w.id });
+  if (w?.id !== undefined) await sessionPut({ [WINDOW_KEY]: w.id });
 }
 /**
  * Painel na página (flutuante): pede ao quadro de cima da aba para mostrar. Sem o Trail na aba (instância não conectada,
@@ -122,14 +140,9 @@ async function doReinjectConnectedTab(tabId: number): Promise<boolean> {
   if (!origin) return false;
   // Descobre os quadros da própria instância. Um iframe de outra origem não deve
   // impedir a reinjeção do quadro principal nem receber os scripts do Trail.
-  const probe = () => {
-    let pageReady = false;
-    const onContext = () => { pageReady = true; };
-    document.addEventListener('trail:context', onContext);
-    document.dispatchEvent(new Event('trail:request-context'));
-    document.removeEventListener('trail:context', onContext);
-    return { origin: location.origin, pageReady };
-  };
+  // O page.js é injetado sempre, mesmo que uma cópia já responda na aba: depois de atualizar a extensão, a cópia que
+  // responde é a da versão anterior. A nova manda a antiga se desligar (trail:dispose-page), então não duplica.
+  const probe = () => ({ origin: location.origin });
   const top = { target: { tabId, frameIds: [0] }, world: 'MAIN' as const, func: probe };
   const topFrame = await chrome.scripting.executeScript(top).catch(() => []);
   if (!topFrame.length) return false;
@@ -146,7 +159,7 @@ async function doReinjectConnectedTab(tabId: number): Promise<boolean> {
     if (frame.result?.origin !== origin) continue;
     const target = { tabId, frameIds: [frame.frameId] };
     try {
-      if (!frame.result.pageReady) await chrome.scripting.executeScript({ target, files: ['page.js'], world: 'MAIN' });
+      await chrome.scripting.executeScript({ target, files: ['page.js'], world: 'MAIN' });
       await chrome.scripting.executeScript({ target, files: ['content.js'] });
       if (frame.frameId === 0) topInjected = true;
     } catch { /* um quadro pode ter navegado durante a injeção */ }
@@ -188,9 +201,7 @@ async function setTab(state: TabState): Promise<void> {
   try { await session.set({ [key]: state }); } catch {
     // Sessão do navegador cheia (cota de 10 MB): os metadados guardados são só economia e saem para o estado da aba
     // caber. Sem isto, a gravação falhava, a análise nunca saía de "rodando" e todas as seguintes falhavam também.
-    const all = await session.get(null).catch(() => ({} as Record<string, unknown>));
-    const cached = Object.keys(all).filter((k) => k.startsWith('meta:') || k.startsWith('meta|'));
-    if (cached.length) await session.remove(cached).catch(() => undefined);
+    await dropMetaCaches();
     try { await session.set({ [key]: state }); } catch {
       // Ainda não coube: fica só o essencial, com o erro dito, em vez de um painel preso.
       await session.set({ [key]: { tabId: state.tabId, ...(state.ctx ? { ctx: state.ctx } : {}), status: 'error', error: 'Result too large to store in the browser session' } satisfies TabState }).catch(() => undefined);
@@ -223,16 +234,20 @@ async function sweepInterrupted(): Promise<void> {
   const all = await session.get(null);
   const before = (iso?: string) => !!iso && Date.parse(iso) < WORKER_STARTED;
   // Metadados vencidos (regras e scripts guardados por 10 min) só eram ignorados na leitura e ficavam ocupando a sessão.
-  const stale = Object.entries(all).filter(([k, v]) => k.startsWith('meta:') && Date.now() - ((v as { at?: number })?.at ?? 0) > META_TTL_MS).map(([k]) => k);
+  // As colunas das tabelas (chaves `meta|`, gravadas pelo cliente REST com a validade em `until`) também: antes só as
+  // chaves `meta:` eram varridas.
+  const now = Date.now();
+  const stale = Object.entries(all).filter(([k, v]) => (k.startsWith('meta:') && now - ((v as { at?: number } | undefined)?.at ?? 0) > META_TTL_MS)
+    || (k.startsWith('meta|') && now >= ((v as { until?: number } | undefined)?.until ?? 0))).map(([k]) => k);
   if (stale.length) await session.remove(stale).catch(() => undefined);
   for (const [key, value] of Object.entries(all)) {
     if (!key.startsWith('tab:')) continue;
     const st = value as TabState;
     if (st.status === 'running' && before(st.startedAt)) {
-      await session.set({ [key]: { ...st, status: 'error', error: INTERRUPTED } satisfies TabState });
+      await sessionPut({ [key]: { ...st, status: 'error', error: INTERRUPTED } satisfies TabState });
     } else if (st.batch?.status === 'running' && before(st.batch.startedAt)) {
       const items = st.batch.items.map((it) => (it.status === 'pending' ? { ...it, status: 'error' as const, error: INTERRUPTED } : it));
-      await session.set({ [key]: { ...st, batch: { ...st.batch, items, status: 'done' } } satisfies TabState });
+      await sessionPut({ [key]: { ...st, batch: { ...st.batch, items, status: 'done' } } satisfies TabState });
     }
   }
 }
@@ -257,8 +272,9 @@ async function rememberToken(origin: string, token: string | undefined, userName
   const seen = (await session.get(seenKey))[seenKey] as { token?: string; user?: string } | undefined;
   const changed = !!seen && ((!!token && !!seen.token && token !== seen.token) || (!!userName && !!seen.user && userName !== seen.user));
   if (changed) await forgetSessionData(origin);
-  if (token || userName) await session.set({ [seenKey]: { token: token ?? seen?.token, user: userName ?? seen?.user } });
-  if (token) await session.set({ [storageKey.token(origin)]: token });
+  // Sessão cheia não pode virar erro da análise: sem o token guardado, o próximo pedido busca no HTML da instância.
+  if (token || userName) await sessionPut({ [seenKey]: { token: token ?? seen?.token, user: userName ?? seen?.user } });
+  if (token) await sessionPut({ [storageKey.token(origin)]: token });
 }
 /** Apaga o que depende de quem está logado: relatório de acesso, sondagem, retenção e metadados lidos da instância. */
 async function forgetSessionData(origin: string): Promise<void> {
@@ -318,7 +334,7 @@ function roundClient(origin: string, signal?: AbortSignal): FetchRestClient {
       const ctrl = new AbortController();
       const e = { p: query({ ...req, signal: ctrl.signal }), ctrl, waiting: 0 };
       memo.set(key, e);
-      void e.p.then((r) => { if (r.access === 'timeout' || r.access === 'unknown') memo.delete(key); }, () => memo.delete(key));
+      void e.p.then((r) => { if (r.access === 'timeout' || r.access === 'unknown' || r.access === 'expired') memo.delete(key); }, () => memo.delete(key));
       entry = e;
     }
     const e = entry;
@@ -359,13 +375,14 @@ function metaCache(origin: string): MetaCache {
       return v && Date.now() - v.at < META_TTL_MS ? v.meta : undefined;
     },
     async set(table, meta) {
-      await session.set({ [storageKey.meta(origin, table)]: { at: Date.now(), meta } });
+      // Só economia: se não couber na sessão, a tabela é lida de novo na próxima análise.
+      await session.set({ [storageKey.meta(origin, table)]: { at: Date.now(), meta } }).catch(() => undefined);
     },
   };
 }
 async function clearCache(origin: string): Promise<void> {
   const all = await session.get(null);
-  const keys = Object.keys(all).filter((k) => k.startsWith(`meta:${origin}:`) || k === storageKey.access(origin));
+  const keys = Object.keys(all).filter((k) => k.startsWith(`meta:${origin}:`) || k.startsWith(`meta|${origin}|`) || k === storageKey.access(origin) || k === `retention:${origin}`);
   if (keys.length) await session.remove(keys);
   // "Limpar cache" depois de ganhar um papel: as recusas guardadas em memória também saem.
   forgetInstanceCaches(origin);
@@ -386,34 +403,60 @@ async function forgetOrigin(origin: string): Promise<void> {
 }
 
 // ---------- ativação por instância ----------
-async function registerScripts(origin: string): Promise<void> {
-  const id = (kind: string) => `trail-${kind}-${origin.replace(/[^a-z0-9]/gi, '_')}`;
-  const existing = await chrome.scripting.getRegisteredContentScripts();
-  const have = new Set(existing.map((s) => s.id));
-  const matches = [`${origin}/*`];
-  const scripts: chrome.scripting.RegisteredContentScript[] = [];
-  if (!have.has(id('content'))) scripts.push({ id: id('content'), js: ['content.js'], matches, allFrames: true, runAt: 'document_idle' });
-  if (!have.has(id('page'))) scripts.push({ id: id('page'), js: ['page.js'], matches, allFrames: true, runAt: 'document_idle', world: 'MAIN' });
-  if (scripts.length) await chrome.scripting.registerContentScripts(scripts);
+// Registrar e desregistrar em fila: dois pedidos juntos (atualização + ativação) leriam a mesma lista e o segundo
+// falharia com "id duplicado", ou deixaria um script antigo para trás.
+let scriptsChain: Promise<unknown> = Promise.resolve();
+function inScriptsQueue<T>(work: () => Promise<T>): Promise<T> {
+  const run = scriptsChain.then(work, work);
+  scriptsChain = run.catch(() => undefined);
+  return run;
 }
-async function unregisterScripts(origin: string): Promise<void> {
-  const suffix = origin.replace(/[^a-z0-9]/gi, '_');
-  const existing = await chrome.scripting.getRegisteredContentScripts();
-  const ids = existing.map((s) => s.id).filter((i) => i.endsWith(suffix));
-  if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
+/** Scripts registrados para esta instância, seja qual for o id: quem decide é o endereço em que rodam. */
+function scriptsOf(existing: chrome.scripting.RegisteredContentScript[], origin: string): chrome.scripting.RegisteredContentScript[] {
+  return existing.filter((s) => s.matches?.length === 1 && s.matches[0] === `${origin}/*`);
+}
+function registerScripts(origin: string): Promise<void> {
+  return inScriptsQueue(async () => {
+    const existing = await chrome.scripting.getRegisteredContentScripts();
+    const ids = { content: scriptId('content', origin), page: scriptId('page', origin) };
+    // Registro com o id antigo (até a 1.4.9, que colidia entre origens parecidas) sai antes de o novo entrar: os dois
+    // juntos rodariam o script duas vezes em cada página.
+    const old = scriptsOf(existing, origin).map((s) => s.id).filter((i) => i !== ids.content && i !== ids.page);
+    if (old.length) await chrome.scripting.unregisterContentScripts({ ids: old });
+    const have = new Set(existing.map((s) => s.id));
+    const matches = [`${origin}/*`];
+    const scripts: chrome.scripting.RegisteredContentScript[] = [];
+    if (!have.has(ids.content)) scripts.push({ id: ids.content, js: ['content.js'], matches, allFrames: true, runAt: 'document_idle' });
+    if (!have.has(ids.page)) scripts.push({ id: ids.page, js: ['page.js'], matches, allFrames: true, runAt: 'document_idle', world: 'MAIN' });
+    if (scripts.length) await chrome.scripting.registerContentScripts(scripts);
+  });
+}
+function unregisterScripts(origin: string): Promise<void> {
+  return inScriptsQueue(async () => {
+    const existing = await chrome.scripting.getRegisteredContentScripts();
+    const own = new Set([scriptId('content', origin), scriptId('page', origin)]);
+    const ids = existing.filter((s) => own.has(s.id) || scriptsOf([s], origin).length).map((s) => s.id);
+    if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
+  });
 }
 async function syncRegistrations(): Promise<void> {
-  for (const i of await listInstances()) {
-    const granted = await chrome.permissions.contains({ origins: [`${i.origin}/*`] }).catch(() => false);
-    if (granted) await registerScripts(i.origin).catch(() => { /* já registrado */ });
+  const list = await listInstances();
+  for (const i of list) {
+    if (await hasHostPermission(i.origin)) await registerScripts(i.origin).catch(() => { /* já registrado */ });
     else await unregisterScripts(i.origin).catch(() => undefined);
   }
+  // Sobras com o id antigo de instâncias que já saíram da lista (ou cujo id colidia com o de outra): saem também.
+  const known = new Set(list.map((i) => `${i.origin}/*`));
+  await inScriptsQueue(async () => {
+    const existing = await chrome.scripting.getRegisteredContentScripts();
+    const stray = existing.filter((s) => !s.id.startsWith(SCRIPT_ID_PREFIX) && !(s.matches ?? []).some((m) => known.has(m))).map((s) => s.id);
+    if (stray.length) await chrome.scripting.unregisterContentScripts({ ids: stray });
+  }).catch(() => undefined);
 }
 /** A atualização já reativa o Trail nas abas abertas e autorizadas. */
 async function notifyOpenTabs(): Promise<void> {
   for (const i of await listInstances()) {
-    const granted = await chrome.permissions.contains({ origins: [`${i.origin}/*`] }).catch(() => false);
-    if (!granted) continue;
+    if (!(await hasHostPermission(i.origin))) continue;
     const tabs = await chrome.tabs.query({ url: `${i.origin}/*` }).catch(() => [] as chrome.tabs.Tab[]);
     for (const tab of tabs) {
       if (tab.id === undefined) continue;
@@ -428,7 +471,7 @@ async function notifyOpenTabs(): Promise<void> {
 void session.get('trail:tabs-ready').then(async (o) => {
   if (o['trail:tabs-ready']) return;
   await notifyOpenTabs();
-  await session.set({ 'trail:tabs-ready': true });
+  await sessionPut({ 'trail:tabs-ready': true });
 }).catch(() => undefined);
 /** Liga a instância: guarda, registra os scripts e já injeta nas abas abertas, sem precisar recarregar. */
 const activations = new Map<string, Promise<void>>();
@@ -457,6 +500,7 @@ chrome.permissions.onAdded.addListener((p) => {
   for (const o of p.origins ?? []) {
     const m = o.match(/^(https:\/\/[^/*]+)\/\*$/);
     if (m?.[1]) void activateOrigin(m[1]).then(async () => {
+      void syncPageMenu(); // instância já na lista que ganhou a permissão de volta: o menu "Trail" da página volta
       const key = `connect:${m[1]}`;
       const pending = (await session.get(key))[key] as { tabId: number; at: number } | undefined;
       await session.remove(key);
@@ -473,21 +517,31 @@ chrome.permissions.onRemoved.addListener((p) => {
     if (!m?.[1]) continue;
     const origin = m[1];
     void (async () => {
-      if (await chrome.permissions.contains({ origins: [`${origin}/*`] }).catch(() => false)) return;
+      if (await hasHostPermission(origin)) return;
+      // A instância continua na lista (que é sincronizada: tirá-la daqui a desligaria nos outros navegadores da pessoa,
+      // onde a permissão segue valendo). Quem pergunta se está conectada (isEnabled) passa a ouvir "não": a resposta
+      // considera a permissão deste navegador. As opções mostram "sem permissão" com o botão de reconectar.
       await unregisterScripts(origin).catch(() => undefined);
       await forgetOrigin(origin).catch(() => undefined);
-      // Sem a permissão, tabs.query não expõe mais a URL. Envia a todas as abas;
-      // somente o content da origem revogada se desliga.
-      const tabs = await chrome.tabs.query({});
-      await Promise.all(tabs.filter((tab) => tab.id !== undefined).map(async (tab) => {
-        const message = { type: 'trail-dispose', origin };
-        const topRemoved = await chrome.tabs.sendMessage(tab.id!, message, { frameId: 0 }).then((r) => !!r, () => false);
-        if (topRemoved) await floatStore.remove(`float:${tab.id}`).catch(() => undefined);
-        await chrome.tabs.sendMessage(tab.id!, message).catch(() => undefined); // demais quadros da instância
-      }));
+      await disposeOriginTabs(origin);
+      void syncPageMenu(); // o menu "Trail" da página só existe nas instâncias com permissão
     })().catch(() => undefined);
   }
 });
+/**
+ * Manda o Trail se desligar nas abas abertas de uma instância (permissão retirada, instância desconectada aqui ou em
+ * outro dispositivo). Sem a permissão, tabs.query não expõe mais a URL: vai a todas as abas, e só o content da
+ * origem em questão se desliga.
+ */
+async function disposeOriginTabs(origin: string): Promise<void> {
+  const tabs = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
+  await Promise.all(tabs.filter((tab) => tab.id !== undefined).map(async (tab) => {
+    const message = { type: 'trail-dispose', origin };
+    const topRemoved = await chrome.tabs.sendMessage(tab.id!, message, { frameId: 0 }).then((r) => !!r, () => false);
+    if (topRemoved) await floatStore.remove(`float:${tab.id}`).catch(() => undefined);
+    await chrome.tabs.sendMessage(tab.id!, message).catch(() => undefined); // demais quadros da instância
+  }));
+}
 
 // Atalho (Alt+Shift+T): liga e desliga os ícones nos campos em todas as abas; o content script escuta a mudança.
 // O mesmo atalho chega pelo comando da extensão e pela página; se os dois dispararem juntos, conta uma vez só.
@@ -495,7 +549,7 @@ let lastToggle = 0;
 function toggleIcons(): void {
   if (Date.now() - lastToggle < 500) return;
   lastToggle = Date.now();
-  void loadPrefs().then((p) => savePrefs({ showIcons: !p.showIcons }));
+  void loadPrefs().then((p) => savePrefs({ showIcons: !p.showIcons })).catch(() => undefined);
 }
 chrome.commands?.onCommand.addListener((cmd) => { if (cmd === 'toggle-icons') toggleIcons(); });
 
@@ -508,7 +562,7 @@ async function applyActionBehavior(): Promise<void> {
 }
 async function openConnectionPrompt(tab: chrome.tabs.Tab, origin: string): Promise<void> {
   if (tab.id === undefined) return;
-  await session.set({ [`connect:${origin}`]: { tabId: tab.id, at: Date.now() } });
+  await sessionPut({ [`connect:${origin}`]: { tabId: tab.id, at: Date.now() } });
   try {
     await chrome.action.setPopup({ tabId: tab.id, popup: 'src/popup/index.html' });
     await chrome.action.openPopup({ windowId: tab.windowId });
@@ -553,8 +607,7 @@ chrome.action.onClicked.addListener((tab) => {
   }
   void (async () => {
     if (origin && tab.id !== undefined && (await listInstances()).some((i) => i.origin === origin)) {
-      const granted = await chrome.permissions.contains({ origins: [`${origin}/*`] });
-      if (!granted) {
+      if (!(await hasHostPermission(origin))) {
         await openConnectionPrompt(tab, origin);
         return;
       }
@@ -562,33 +615,64 @@ chrome.action.onClicked.addListener((tab) => {
     const p = await loadPrefs();
     if (p.panelMode === 'float' && tab.id !== undefined) await openFloat(tab.id, true);
     else await openWindow();
-  })();
+  })().catch(() => undefined); // aba fechada no meio, janela que não pôde ser criada: o clique só não faz nada
 });
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'sync' && ch[PREFS_KEY]) {
     void applyActionBehavior();
     void loadPrefs().then((p) => { knownPanelMode = p.panelMode; }).catch(() => undefined);
+    // Trocou o idioma do Trail: os títulos do menu do ícone acompanham.
+    void refreshMenuTitles();
   }
   if (area === 'sync' && ch[INSTANCES_KEY]) {
     void syncPageMenu();
     // Instância desligada em outro dispositivo (a lista é sincronizada): os content scripts registrados aqui saem também.
     const now = new Set(((ch[INSTANCES_KEY].newValue ?? []) as { origin: string }[]).map((i) => i.origin));
     for (const old of (ch[INSTANCES_KEY].oldValue ?? []) as { origin: string }[]) {
-      if (!now.has(old.origin)) void unregisterScripts(old.origin).then(() => forgetOrigin(old.origin)).catch(() => undefined);
+      // As abas abertas dela também são avisadas (como quando a permissão é retirada): antes os ícones e o painel
+      // ficavam na página, sem script registrado e sem dados, até a pessoa recarregar.
+      if (!now.has(old.origin)) void unregisterScripts(old.origin).catch(() => undefined).then(() => forgetOrigin(old.origin)).catch(() => undefined).then(() => disposeOriginTabs(old.origin)).catch(() => undefined);
     }
   }
 });
 
+const MENU_ITEMS = ['float', 'side', 'window', 'icons', 'options'] as const;
+type MenuItem = typeof MENU_ITEMS[number];
 function createMenus(): void {
+  // Criados na hora (o navegador pode encerrar o worker logo depois do onInstalled) com o idioma do navegador; os
+  // títulos certos, no idioma escolhido no Trail e com o atalho real, entram em seguida (refreshMenuTitles).
+  const fallback = menuTitles(chrome.i18n?.getUILanguage?.().startsWith('pt') ? 'pt' : 'en', '');
   chrome.contextMenus.removeAll(() => {
     void syncPageMenu();
-    chrome.contextMenus.create({ id: 'trail-float', title: menuText('float'), contexts: ['action'] });
-    chrome.contextMenus.create({ id: 'trail-side', title: menuText('side'), contexts: ['action'] });
-    chrome.contextMenus.create({ id: 'trail-window', title: menuText('window'), contexts: ['action'] });
-    chrome.contextMenus.create({ id: 'trail-icons', title: menuText('icons'), contexts: ['action'] });
-    chrome.contextMenus.create({ id: 'trail-options', title: menuText('options'), contexts: ['action'] });
+    for (const k of MENU_ITEMS) chrome.contextMenus.create({ id: `trail-${k}`, title: fallback[k], contexts: ['action'] }, () => { void chrome.runtime.lastError; });
+    void refreshMenuTitles();
   });
 }
+/** Atalho dos ícones como o navegador o tem hoje; sem atalho atribuído, o que a página atende (Alt+Shift+T). */
+async function iconsShortcut(): Promise<string> {
+  const all = await chrome.commands?.getAll?.().catch(() => undefined);
+  const key = all?.find((c) => c.name === 'toggle-icons')?.shortcut;
+  if (key) return key;
+  const mac = await chrome.runtime.getPlatformInfo().then((p) => p.os === 'mac', () => false);
+  return mac ? '⌥⇧T' : 'Alt+Shift+T';
+}
+/**
+ * Títulos do menu do ícone no idioma escolhido no Trail (antes seguiam o idioma do navegador) e com o atalho que o
+ * navegador tem de verdade (antes "Alt+Shift+T" fixo). Refeito ao criar o menu, quando as preferências mudam, quando
+ * o worker acorda e quando uma página da instância pergunta o atalho: o navegador não avisa quando a pessoa troca o
+ * atalho em "atalhos de extensões", então o título se acerta na próxima dessas ocasiões.
+ */
+let menuTitlesChain: Promise<void> = Promise.resolve();
+function refreshMenuTitles(): Promise<void> {
+  const work = async () => {
+    const [prefs, key] = await Promise.all([loadPrefs(), iconsShortcut()]);
+    const titles = menuTitles(prefs.lang, key);
+    await Promise.all(MENU_ITEMS.map((k) => new Promise<void>((done) => chrome.contextMenus.update(`trail-${k}`, { title: titles[k] }, () => { void chrome.runtime.lastError; done(); }))));
+  };
+  menuTitlesChain = menuTitlesChain.then(work, work).catch(() => undefined);
+  return menuTitlesChain;
+}
+void refreshMenuTitles();
 /**
  * Menu "Trail" do clique direito na página: só nas instâncias conectadas (documentUrlPatterns), nunca em
  * qualquer site. Sem instância conectada, o item não existe. Refeito ao conectar/desconectar (storage.sync),
@@ -600,15 +684,18 @@ function syncPageMenu(): Promise<void> {
   return pageMenuChain;
 }
 async function rebuildPageMenu(): Promise<void> {
-  const patterns = (await listInstances().catch(() => [])).map((i) => `${i.origin}/*`);
+  // Só as instâncias com permissão neste navegador: nas outras o Trail não está na página, e o item não faria nada.
+  const patterns: string[] = [];
+  for (const i of await listInstances().catch(() => [])) if (await hasHostPermission(i.origin)) patterns.push(`${i.origin}/*`);
   await new Promise<void>((done) => chrome.contextMenus.remove('trail-open', () => { void chrome.runtime.lastError; done(); }));
   if (!patterns.length) return;
   await new Promise<void>((done) => chrome.contextMenus.create({ id: 'trail-open', title: 'Trail', contexts: ['page'], documentUrlPatterns: patterns }, () => { void chrome.runtime.lastError; done(); }));
 }
-function menuText(k: 'float' | 'side' | 'window' | 'icons' | 'options'): string {
-  const pt = { float: 'Abrir na página', side: 'Abrir no painel lateral', window: 'Abrir em janela separada', icons: 'Mostrar ou esconder os ícones nos campos (Alt+Shift+T)', options: 'Opções do Trail' };
-  const en = { float: 'Open on the page', side: 'Open in the side panel', window: 'Open in a separate window', icons: 'Show or hide the field icons (Alt+Shift+T)', options: 'Trail options' };
-  return (chrome.i18n?.getUILanguage?.().startsWith('pt') ? pt : en)[k];
+function menuTitles(lang: 'pt' | 'en', key: string): Record<MenuItem, string> {
+  const hint = key ? ` (${key})` : '';
+  return lang === 'pt'
+    ? { float: 'Abrir na página', side: 'Abrir no painel lateral', window: 'Abrir em janela separada', icons: `Mostrar ou esconder os ícones nos campos${hint}`, options: 'Opções do Trail' }
+    : { float: 'Open on the page', side: 'Open in the side panel', window: 'Open in a separate window', icons: `Show or hide the field icons${hint}`, options: 'Trail options' };
 }
 chrome.runtime.onInstalled.addListener((details) => {
   void syncRegistrations(); createMenus(); void applyActionBehavior();
@@ -639,12 +726,13 @@ async function clearFloatStates(): Promise<void> {
 }
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   switch (info.menuItemId) {
+    // Nenhum destes pode virar promessa rejeitada sem dono (aba fechada no meio, janela que não pôde ser criada).
     case 'trail-side': if (tab?.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => undefined); return;
-    case 'trail-float': if (tab?.id !== undefined) void openFloat(tab.id); return;
-    case 'trail-window': void openWindow(); return;
+    case 'trail-float': if (tab?.id !== undefined) void openFloat(tab.id).catch(() => undefined); return;
+    case 'trail-window': void openWindow().catch(() => undefined); return;
     case 'trail-icons': toggleIcons(); return;
-    case 'trail-options': void chrome.runtime.openOptionsPage(); return;
-    default: void openPanel(tab?.id);
+    case 'trail-options': void chrome.runtime.openOptionsPage().catch(() => undefined); return;
+    default: void openPanel(tab?.id).catch(() => undefined);
   }
 });
 
@@ -693,7 +781,7 @@ async function probeAuth(origin: string): Promise<ProbeResult> {
     s1 === 401 || s2 === 401 || s3 === 401 ? 'unauthorized' :
     'inconclusive';
   const result: ProbeResult = { origin, checkedAt: new Date().toISOString(), tokenSource, steps, conclusion };
-  await session.set({ [storageKey.probe(origin)]: result });
+  await sessionPut({ [storageKey.probe(origin)]: result });
   return result;
 }
 
@@ -712,16 +800,28 @@ async function checkAccess(origin: string, force = false): Promise<AccessReport>
     if (cached && (lasting || Date.now() - Date.parse(cached.checkedAt) < SLOW_ACCESS_TTL_MS)) return cached;
   }
   const report = await detectAccess(makeClient(origin));
-  await session.set({ [key]: report });
+  // Sessão expirada (401) não é recusa nem lentidão da instância: não fica guardada, para o relatório ser refeito
+  // assim que a pessoa entrar de novo. Sessão do navegador cheia também não vira erro: o relatório só não é guardado.
+  if (report.sessionExpired) await session.remove(key).catch(() => undefined);
+  else await sessionPut({ [key]: report });
   return report;
 }
 
-async function retentionFor(origin: string, client: FetchRestClient) {
+type Retention = Awaited<ReturnType<typeof fetchRetention>>;
+/** Retenção sem nenhuma regra lida vale pouco tempo: pode ser a tabela negada, a sessão expirada ou a instância lenta. */
+const EMPTY_RETENTION_TTL_MS = 3 * 60 * 1000;
+async function retentionFor(origin: string, client: FetchRestClient): Promise<Retention> {
   const key = `retention:${origin}`;
-  const o = await session.get(key);
-  if (o[key]) return o[key] as Awaited<ReturnType<typeof fetchRetention>>;
-  const r = await fetchRetention(client).catch(() => ({}));
-  await session.set({ [key]: r });
+  const o = await session.get(key).catch(() => ({} as Record<string, unknown>));
+  const hit = o[key] as { at?: number; r?: Retention } | undefined;
+  // Antes o resultado ia direto para a sessão e valia até o navegador fechar: um {} de falha (consulta que estourou,
+  // 401, tabela negada) passava no teste de "já tenho" e os avisos de rastros expirados nunca mais apareciam.
+  if (hit?.r && typeof hit.at === 'number' && (Object.keys(hit.r).length > 0 || Date.now() - hit.at < EMPTY_RETENTION_TTL_MS)) return hit.r;
+  let failed = false;
+  const r = await fetchRetention(client).catch(() => { failed = true; return {} as Retention; });
+  // Falha não é guardada; vazio (sem regra de limpeza, ou leitura negada) é guardado por 3 min, para não repetir a
+  // consulta a cada campo do registro inteiro.
+  if (!failed) await sessionPut({ [key]: { at: Date.now(), r } });
   return r;
 }
 
@@ -769,7 +869,8 @@ async function recordRun(tabId: number, signal: AbortSignal, origin: string, tab
   const client = roundClient(origin, signal);
   const base = { table, field: '*', kind: 'fields' as const, startedAt: new Date(started).toISOString() };
   const fail = (error: string) => patchTab(tabId, (cur) => (signal.aborted ? undefined : { ...cur, tabId, status: 'idle', result: undefined, batch: { ...base, items: [], status: 'done', error } }));
-  await patchTab(tabId, (cur) => ({ ...cur, tabId, status: 'idle', result: undefined, error: undefined, batch: { ...base, items: [], status: 'running' } }));
+  // Cancelado por um clique novo enquanto o token era guardado: o painel já mostra a investigação seguinte.
+  await patchTab(tabId, (cur) => (signal.aborted ? undefined : { ...cur, tabId, status: 'idle', result: undefined, error: undefined, batch: { ...base, items: [], status: 'running' } }));
   try {
     const isId = /^[0-9a-f]{32}$/.test(record);
     const rec = (await client.query({ table, query: isId ? `sys_id=${record}` : `number=${record}`, fields: ['sys_id', 'number', 'name', 'short_description'], limit: 1 })).rows[0];
@@ -857,46 +958,63 @@ const NAME_RE = /^[a-z0-9_]{1,80}$/;
 const PANEL_ONLY = new Set<Message['type']>(['activate', 'deactivate', 'clear-cache', 'probe-auth', 'compare-instances', 'back-to-batch', 'cancel-run']);
 const SYSID_RE = /^[0-9a-f]{32}$/;
 const NUMBER_RE = /^[A-Za-z0-9_.-]{1,40}$/;
-function badInput(msg: Message, sender: chrome.runtime.MessageSender): string | undefined {
+type Refusal = 'origin' | 'sender' | 'table' | 'field' | 'sysId' | 'number' | 'user' | 'record';
+/** A recusa no idioma do Trail. Antes saía sempre em português e sem concordância ("tabela inválido"). */
+function refusalText(why: Refusal, lang: 'pt' | 'en'): string {
+  const pt: Record<Refusal, string> = { origin: 'endereço da instância inválido', sender: 'esta página não pode fazer este pedido', table: 'tabela inválida', field: 'campo inválido', sysId: 'sys_id inválido', number: 'número inválido', user: 'usuário inválido', record: 'registro inválido' };
+  const en: Record<Refusal, string> = { origin: 'invalid instance address', sender: 'this page cannot make this request', table: 'invalid table', field: 'invalid field', sysId: 'invalid sys_id', number: 'invalid number', user: 'invalid user', record: 'invalid record' };
+  return lang === 'pt' ? `Pedido recusado: ${pt[why]}.` : `Request refused: ${en[why]}.`;
+}
+/** Origem de quem mandou o pedido, quando é um content script (uma aba, fora das páginas da extensão). */
+function contentSenderOrigin(sender: chrome.runtime.MessageSender): string | null | undefined {
+  if (!sender.tab || fromExtensionPage(sender)) return undefined;
+  try { return sender.origin ?? new URL(sender.url ?? '').origin; } catch { return null; }
+}
+function badInput(msg: Message, sender: chrome.runtime.MessageSender): Refusal | undefined {
   const m = msg as unknown as Record<string, unknown>;
   const origins = [m.origin, (m.ctx as { origin?: unknown } | undefined)?.origin, m.other].filter((o) => o !== undefined);
   for (const o of origins) {
     try {
       const u = new URL(String(o));
-      const local = u.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(u.hostname);
-      if ((u.protocol !== 'https:' && !local) || u.origin !== o || /[*\s]/.test(u.hostname)) return 'origem';
-    } catch { return 'origem'; }
+      // Só https. Até a 1.4.9 http://localhost e 127.0.0.1 também passavam; nada usa isso (as suítes e2e usam uma
+      // instância https simulada, e a permissão de host opcional só cobre https), então a exceção saiu.
+      if (u.protocol !== 'https:' || u.origin !== o || /[*\s]/.test(u.hostname)) return 'origin';
+    } catch { return 'origin'; }
   }
   // Pedido de content script (uma aba, fora das páginas da extensão): só fala da instância em que está, e não liga,
   // desliga nem compara instâncias. Antes só o 'context' conferia a origem; um script na instância A podia pedir
   // dados da B.
-  if (sender.tab && !fromExtensionPage(sender)) {
-    let own: string;
-    try { own = sender.origin ?? new URL(sender.url ?? '').origin; } catch { return 'origem'; }
-    if (origins.some((o) => o !== own)) return 'origem';
-    if (PANEL_ONLY.has(msg.type)) return 'remetente';
+  const own = contentSenderOrigin(sender);
+  if (own === null) return 'origin';
+  if (own !== undefined) {
+    if (origins.some((o) => o !== own)) return 'origin';
+    if (PANEL_ONLY.has(msg.type)) return 'sender';
   }
   // O contexto da página não é recusado (formulário novo tem sys_id -1): o que não passar é descartado no 'context'.
   const objs = [m, m.target as Record<string, unknown> | undefined].filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
   for (const o of objs) {
-    if (o.table !== undefined && o.table !== '' && !NAME_RE.test(String(o.table))) return 'tabela';
-    if (o.field !== undefined && o.field !== '' && o.field !== '*' && !NAME_RE.test(String(o.field)) && !(msg.type === 'investigate' && DOT_PATH.test(String(o.field)))) return 'campo';
-    if (o.sysId !== undefined && o.sysId !== '' && !SYSID_RE.test(String(o.sysId))) return 'sys_id';
-    if (o.number !== undefined && o.number !== '' && !NUMBER_RE.test(String(o.number))) return 'número';
+    if (o.table !== undefined && o.table !== '' && !NAME_RE.test(String(o.table))) return 'table';
+    if (o.field !== undefined && o.field !== '' && o.field !== '*' && !NAME_RE.test(String(o.field)) && !(msg.type === 'investigate' && DOT_PATH.test(String(o.field)))) return 'field';
+    if (o.sysId !== undefined && o.sysId !== '' && !SYSID_RE.test(String(o.sysId))) return 'sysId';
+    if (o.number !== undefined && o.number !== '' && !NUMBER_RE.test(String(o.number))) return 'number';
     // Usuário digitado no painel ("quem enxerga") entra numa consulta: sem ^, quebra de linha nem javascript:.
-    if (o.user !== undefined && o.user !== '' && (String(o.user).length > 100 || /[\^\r\n]|javascript:/i.test(String(o.user)))) return 'usuário';
+    if (o.user !== undefined && o.user !== '' && (String(o.user).length > 100 || /[\^\r\n]|javascript:/i.test(String(o.user)))) return 'user';
   }
-  if (m.record !== undefined && !SYSID_RE.test(String(m.record)) && !NUMBER_RE.test(String(m.record))) return 'registro';
-  if (Array.isArray(m.sysIds) && !m.sysIds.every((s) => SYSID_RE.test(String(s)))) return 'sys_id';
-  if (Array.isArray(m.fields) && !m.fields.every((f) => NAME_RE.test(String((f as { field?: unknown })?.field ?? f)))) return 'campo';
+  if (m.record !== undefined && !SYSID_RE.test(String(m.record)) && !NUMBER_RE.test(String(m.record))) return 'record';
+  if (Array.isArray(m.sysIds) && !m.sysIds.every((s) => SYSID_RE.test(String(s)))) return 'sysId';
+  if (Array.isArray(m.fields) && !m.fields.every((f) => NAME_RE.test(String((f as { field?: unknown })?.field ?? f)))) return 'field';
   return undefined;
 }
 
 chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
   (async () => {
     const tabId = sender.tab?.id;
-    const bad = badInput(msg, sender);
-    if (bad) throw new Error(`Pedido recusado: ${bad} inválido.`);
+    let bad = badInput(msg, sender);
+    // Content script só é atendido na instância conectada (na lista e com a permissão de host neste navegador). Um
+    // script que sobrou numa aba depois de desconectar, ou injetado por outro caminho, não faz o worker ler nada.
+    const from = contentSenderOrigin(sender);
+    if (!bad && typeof from === 'string' && !(await isEnabled(from).catch(() => false))) bad = 'sender';
+    if (bad) throw new Error(refusalText(bad, (await loadPrefs()).lang));
     switch (msg.type) {
       case 'context': {
         if (tabId === undefined) return;
@@ -922,8 +1040,8 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
         }
         return { ...prev, tabId, ctx: safeCtx };
         });
-        if (msg.ctx.language) await session.set({ [storageKey.language(msg.ctx.origin)]: normalizeInstanceLanguage(msg.ctx.language) });
-        if (msg.ctx.timeZone) await session.set({ [storageKey.timeZone(msg.ctx.origin)]: msg.ctx.timeZone });
+        if (msg.ctx.language) await sessionPut({ [storageKey.language(msg.ctx.origin)]: normalizeInstanceLanguage(msg.ctx.language) });
+        if (msg.ctx.timeZone) await sessionPut({ [storageKey.timeZone(msg.ctx.origin)]: msg.ctx.timeZone });
         return;
       }
       case 'toggle-icons':
@@ -931,6 +1049,8 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
         return true;
       case 'icons-key': {
         const all = await chrome.commands?.getAll?.().catch(() => undefined);
+        // A pessoa pode ter trocado o atalho nas configurações do navegador (que não avisa): o menu do ícone se acerta aqui.
+        void refreshMenuTitles();
         return { key: all?.find((c) => c.name === 'toggle-icons')?.shortcut ?? '' };
       }
       case 'timeline':
@@ -1035,7 +1155,7 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
           .catch((e: Error) => ({ error: e.message }));
       case 'compare-instances': {
         // A outra instância precisa estar conectada (permissão de host concedida); a sessão dela é a do navegador.
-        if (!(await isEnabled(msg.other)) || !(await chrome.permissions.contains({ origins: [`${msg.other}/*`] }).catch(() => false))) return { error: 'not connected: ' + msg.other };
+        if (!(await isEnabled(msg.other).catch(() => false))) return { error: 'not connected: ' + msg.other };
         const label = (o: string) => o.replace(/^https?:\/\//, '').split('.')[0] ?? o;
         return compareInstances({ client: makeClient(msg.origin), label: label(msg.origin) }, { client: makeClient(msg.other), label: label(msg.other) }, msg.target,
           { language: await languageFor(msg.origin, await requestTab(msg, sender), msg.language) })

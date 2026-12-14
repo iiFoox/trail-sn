@@ -113,6 +113,40 @@ export function comboFromEvent(e: KeyboardEvent): string | null {
   return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta', key].filter(Boolean).join('+');
 }
 
+/** Por que uma combinação não serve de atalho do painel. */
+export type ComboRefusal = 'reserved' | 'altgr' | 'weak';
+
+/** Com Ctrl (ou Cmd) e Shift, o que o navegador já usa: reabrir aba, janela anônima, ferramentas de desenvolvedor, colar sem formato… */
+const RESERVED_SHIFT = new Set(['A', 'B', 'C', 'D', 'G', 'I', 'J', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'Z']);
+const RESERVED_EXACT = new Set([
+  'Alt+F4', 'Ctrl+F4', 'Ctrl+F5', 'Ctrl+Shift+F5', 'Meta+F4', // fechar janela ou aba, recarregar
+  'Alt+Shift+T', 'Alt+Shift+B', 'Alt+Shift+I', 'Alt+Shift+A', // barra de ferramentas, favoritos, comentários (Chrome e Edge)
+  'Alt+Meta+I', 'Alt+Meta+J', 'Alt+Meta+C', 'Alt+Meta+U', // ferramentas de desenvolvedor no Mac
+]);
+
+/**
+ * A combinação apertada na gravação do atalho (Configurações): `combo` quando serve, `refused` com o motivo quando
+ * não, e null enquanto só há modificadores ou uma tecla sem Ctrl, Alt ou Meta (ainda não é uma combinação).
+ * Recusa o que o navegador ou o sistema já usam (copiar, colar, recortar, selecionar tudo, desfazer, salvar, localizar,
+ * imprimir, recarregar, nova aba ou janela, fechar…), o AltGr (no teclado ABNT2 ele chega como Ctrl+Alt e digita
+ * caracteres) e combinação fraca: precisa de dois modificadores, ou de um modificador com tecla de função.
+ */
+export function captureCombo(e: KeyboardEvent): { combo: string } | { refused: ComboRefusal } | null {
+  const combo = comboFromEvent(e);
+  if (!combo) return null;
+  let altGr = false;
+  try { altGr = !!e.getModifierState?.('AltGraph'); } catch { /* evento sem getModifierState */ }
+  if (altGr || (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey)) return { refused: 'altgr' };
+  const parts = combo.split('+');
+  const key = parts[parts.length - 1]!;
+  const fn = /^F\d{1,2}$/.test(key);
+  const mods = parts.length - 1;
+  if (RESERVED_EXACT.has(combo)) return { refused: 'reserved' };
+  if (!fn && mods === 1) return { refused: e.altKey ? 'weak' : 'reserved' }; // Ctrl+C, Ctrl+V, Ctrl+S, Cmd+W… ; Alt+letra abre menus
+  if (!fn && mods === 2 && e.shiftKey && (e.ctrlKey || e.metaKey) && RESERVED_SHIFT.has(key)) return { refused: 'reserved' };
+  return { combo };
+}
+
 /** O atalho como está escrito no teclado da pessoa: no Mac, Alt é Option e Meta é Cmd; fora dele, Meta é a tecla Win. */
 export function comboLabel(combo: string): string {
   let mac = false;
@@ -149,6 +183,13 @@ export function bootPage(): void {
   });
   document.documentElement.lang = getPrefs().lang === 'en' ? 'en' : 'pt-BR';
   try {
-    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (getPrefs().theme === 'system') applyTheme(); });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (getPrefs().theme === 'system') { applyTheme(); return; }
+      // Painel flutuante: a URL traz o tema já resolvido (?theme=dark), que vence a preferência. Com "seguir o sistema"
+      // salvo, a moldura na página trocava de tema e o conteúdo daqui ficava no antigo. A demonstração (?demo) não muda.
+      const q = params();
+      if (!q.has('theme') || q.has('demo')) return;
+      void loadPrefs().then((p) => { if (p.theme === 'system') applyTheme('system'); });
+    });
   } catch { /* navegador antigo */ }
 }

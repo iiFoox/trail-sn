@@ -9,10 +9,10 @@
  * Só GET: é um invólucro de `RestClient.query`.
  */
 import type { QueryRequest, QueryResult, RestClient } from './client/RestClient';
-import type { AccessState } from './types';
+import { unanswered, type AccessState } from './types';
 import { timedQuery } from './util';
 
-const RANK: Record<AccessState, number> = { ok: 0, empty: 1, unknown: 2, timeout: 3, no_filter: 4, denied: 5 };
+const RANK: Record<AccessState, number> = { ok: 0, empty: 1, unknown: 2, timeout: 3, expired: 4, no_filter: 5, denied: 6 };
 
 export class SharedClient implements RestClient {
   /** Estado de cada fonte lida (o pior visto entre as consultas a ela). */
@@ -40,7 +40,8 @@ export class SharedClient implements RestClient {
           // Consulta opcional (regras da pseudo-tabela global): a falta dela não vira fonte lenta nem negada.
           if (!req.optional) this.note(req.table, r.access);
           // Erro (500, rede, página de login) não fica guardado: quem repetir vai à instância. Prazo continua guardado.
-          if (r.access === 'unknown') this.memo.delete(key);
+          // Sessão expirada (401) também não: depois do login, a mesma consulta volta a responder.
+          if (r.access === 'unknown' || r.access === 'expired') this.memo.delete(key);
           return r;
         });
       this.memo.set(key, p);
@@ -56,13 +57,18 @@ export class SharedClient implements RestClient {
     if (!prev || RANK[a] > RANK[prev]) this.access[table] = a;
   }
 
-  /** Fontes negadas (401/403, ou filtro recusado) e fontes que não responderam a tempo. */
+  /** Fontes negadas (403, ou filtro recusado) e fontes que não responderam a tempo. */
   denied(only?: readonly string[]): string[] {
     return Object.entries(this.access).filter(([t, a]) => (a === 'denied' || a === 'no_filter') && (!only || only.includes(t))).map(([t]) => t);
   }
   slow(only?: readonly string[]): string[] {
     // Sem resposta é lenta: prazo, e também 500, rede ou página de login ('unknown'), que antes passavam calados.
-    return Object.entries(this.access).filter(([t, a]) => (a === 'timeout' || a === 'unknown') && (!only || only.includes(t))).map(([t]) => t);
+    // Sessão expirada (401) entra aqui (a fonte não respondeu) e também em `expired`, para a tela dizer o motivo.
+    return Object.entries(this.access).filter(([t, a]) => unanswered(a) && (!only || only.includes(t))).map(([t]) => t);
+  }
+  /** Fontes que responderam 401: a sessão expirou no meio da leitura. */
+  expired(only?: readonly string[]): string[] {
+    return Object.entries(this.access).filter(([t, a]) => a === 'expired' && (!only || only.includes(t))).map(([t]) => t);
   }
 }
 

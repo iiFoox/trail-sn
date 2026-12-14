@@ -9,6 +9,8 @@ import { DiffView } from '../shared/DiffView';
 
 bootPage();
 const P = t(getPrefs().lang).p;
+// O título no idioma escolhido (o do HTML é neutro); com o conteúdo carregado, vira "Trail · <registro>".
+document.title = t(getPrefs().lang).diffPageTitle;
 // Dentro da janela estilo Mac (iframe na página do ServiceNow): sem cabeçalho, ocupando tudo; Esc avisa a janela.
 const embed = new URLSearchParams(location.search).has('embed');
 if (embed) {

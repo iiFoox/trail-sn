@@ -8,9 +8,10 @@ import { TRAIL_GLYPH } from '../shared/mark';
  * Convivência com o SN Utils: prefixo trail- em tudo, shadowRoot próprio, ícone depois dos badges.
  */
 import { fmt, t } from '../shared/i18n';
-import { comboFromEvent, loadPrefs, normalize, PREFS_KEY, resolvedTheme, type Prefs } from '../shared/prefs';
+import { comboFromEvent, comboLabel, loadPrefs, normalize, PREFS_KEY, resolvedTheme, type Prefs } from '../shared/prefs';
 import type { PageContext } from '../shared/messages';
-import { disposeDiffWindow, openDiffWindow, type DiffWindowRequest } from './diffWindow';
+import { disposeDiffWindow, openDiffWindow, setDiffMotion, type DiffWindowRequest } from './diffWindow';
+import { contextFromUrl } from './urlContext';
 import { canShowAssistantMessage, disposeFloat, initAssistant, openFloat, setAssistantEnabled, setFloatLabels, setFloatMotion, setFloatTheme, showAssistantMessage, showFloat, toggleFloat, toggleFloatByKey } from './floatPanel';
 // Se a cópia anterior ainda responde, ela solta observers e listeners antes desta assumir.
 document.dispatchEvent(new Event('trail:dispose-content'));
@@ -33,7 +34,9 @@ function dispose(): void {
   window.clearTimeout(moTimer);
   clearInterval(livenessTimer);
   clearTimeout(wsTimer);
-  document.removeEventListener('click', scheduleWorkspaceScan, true);
+  for (const id of wsBurst) clearTimeout(id);
+  try { schemeQuery?.removeEventListener('change', onSchemeChange); } catch { /* navegador antigo */ }
+  document.removeEventListener('click', onWorkspaceClick, true);
   document.removeEventListener('wheel', scheduleWorkspaceScan, true);
   document.removeEventListener('keydown', onShortcut, true);
   clearInterval(urlTimer);
@@ -66,6 +69,19 @@ let strings = t(normalize(undefined).lang);
 setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose });
 let panelMode: Prefs['panelMode'] | undefined;
 let theme: 'dark' | 'light' = 'dark';
+/** O tema como está nas preferências ('system' segue o sistema operacional). */
+let themePref: Prefs['theme'] = 'dark';
+/**
+ * Tema "sistema": quando o sistema troca entre claro e escuro com a página aberta, a moldura do painel acompanha.
+ * Antes só as páginas da extensão ouviam a troca, e a moldura ficava com o tema antigo até recarregar a página.
+ */
+function onSchemeChange(): void {
+  if (!checkContext() || themePref !== 'system') return;
+  theme = resolvedTheme('system');
+  setFloatTheme(theme);
+}
+let schemeQuery: MediaQueryList | undefined;
+try { schemeQuery = matchMedia('(prefers-color-scheme: dark)'); schemeQuery.addEventListener('change', onSchemeChange); } catch { /* navegador antigo */ }
 /** Atalho das configurações para abrir e fechar o painel, e a aba deste quadro (vem do worker). */
 let panelKey = '';
 let knownTabId: number | undefined;
@@ -79,7 +95,8 @@ const hosts = new Set<HTMLElement>();
  * página atende o Alt+Shift+T, como sempre.
  */
 const DEFAULT_ICONS_KEY = 'Alt+Shift+T';
-let keyHint = DEFAULT_ICONS_KEY;
+// No Mac, Alt é a tecla Option: o aviso mostra o nome que está no teclado da pessoa.
+let keyHint = comboLabel(DEFAULT_ICONS_KEY);
 let pageIconsKey = true;
 void chrome.runtime.sendMessage({ type: 'icons-key' }).then((r: { key?: string } | undefined) => {
   const k = typeof r?.key === 'string' ? r.key : '';
@@ -88,7 +105,7 @@ void chrome.runtime.sendMessage({ type: 'icons-key' }).then((r: { key?: string }
   // No Mac o navegador escreve o padrão com símbolos.
   pageIconsKey = k === DEFAULT_ICONS_KEY || k === '⌥⇧T';
 }).catch(() => undefined);
-void loadPrefs().then((p) => { if (!checkContext()) return; strings = t(p.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); panelMode = p.panelMode; theme = resolvedTheme(p.theme); setFloatTheme(theme); panelKey = p.panelKey; setFloatMotion(p.motion); applyIcons(p.showIcons); prefsReady = true; decorateForm(); decorateList(); decoratePortal(); void restoreFloat(p); }).catch(() => undefined);
+void loadPrefs().then((p) => { if (!checkContext()) return; strings = t(p.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); panelMode = p.panelMode; themePref = p.theme; theme = resolvedTheme(p.theme); setFloatTheme(theme); panelKey = p.panelKey; setFloatMotion(p.motion); setDiffMotion(p.motion); applyIcons(p.showIcons); prefsReady = true; decorateForm(); decorateList(); decoratePortal(); void restoreFloat(p); }).catch(() => undefined);
 
 // ---------- painel flutuante (só no quadro de cima) ----------
 /** Recarregou a página com o painel aberto: ele volta no mesmo estado (aberto ou minimizado). */
@@ -119,10 +136,12 @@ function onPrefsChanged(ch: { [key: string]: chrome.storage.StorageChange }, are
   panelMode = after.panelMode;
   // Trocou o idioma: os ícones que já estão na página são refeitos, senão a dica deles ficava no idioma antigo.
   if (before.lang !== after.lang) { strings = t(after.lang); setFloatLabels({ hide: strings.floatTabHide, close: strings.balloonClose }); rebuildIcons(); }
+  themePref = after.theme;
   theme = resolvedTheme(after.theme);
   setFloatTheme(theme);
   panelKey = after.panelKey;
   setFloatMotion(after.motion);
+  setDiffMotion(after.motion);
   if (window === window.top) {
     setAssistantEnabled(after.showBubble);
     if (!before.showBubble && after.showBubble) welcome();
@@ -218,35 +237,6 @@ function frameKind(): NonNullable<PageContext['frame']> {
 // `frame` fica dentro do ctx: entra na comparação do pushContext e vai em toda mensagem de contexto.
 let ctx: PageContext = { origin, surface: 'unknown', frame: frameKind(), ...contextFromUrl(location.href) };
 let lastSent = '';
-
-const NOT_A_TABLE = /^(ui_page|nav_to|navpage|navigator|home|welcome|login|logout|login_redirect|external_logout_complete|sys_report_template|report_home|studio|context_help|textsearch|system_properties_ui)$/;
-function contextFromUrl(href: string): Partial<PageContext> {
-  try {
-    const u = new URL(href);
-    // Workspace: /now/sow/record/incident/<sys_id>  |  /now/nav/ui/classic/params/target/incident.do%3Fsys_id%3D...
-    // Workspaces com mais de um segmento (/now/workspace/agent/record/…, /now/cwf/agent/record/…) também contam; com
-    // sub-aba aberta (…/record/incident/<id>/sub/record/problem/<id2>) vale o último par, que é o registro na tela.
-    const recs = /^\/now\//.test(u.pathname) ? [...u.pathname.matchAll(/\/record\/([a-z0-9_]+)\/([0-9a-f]{32})/g)] : [];
-    const last = recs[recs.length - 1];
-    if (last) return { table: last[1], sysId: last[2], surface: 'workspace' };
-    let m = u.pathname.match(/\/now\/nav\/ui\/classic\/params\/target\/(.+)$/);
-    if (m) return { ...contextFromUrl(`${u.origin}/${decodeURIComponent(m[1] ?? '')}`), surface: 'ui16' };
-    // Service Portal / Employee Center: /sp?id=form&table=incident&sys_id=... (também /esc, /csm e outros portais)
-    const pt = u.searchParams.get('table'), ps = u.searchParams.get('sys_id');
-    if (u.searchParams.has('id') && pt && /^[a-z0-9_]+$/.test(pt) && ps && /^[0-9a-f]{32}$/.test(ps) && !/\.do$/.test(u.pathname)) return { table: pt, sysId: ps, surface: 'portal' };
-    // UI16: /incident.do?sys_id=...
-    m = u.pathname.match(/^\/([a-z0-9_]+)\.do$/);
-    const sysId = u.searchParams.get('sys_id') ?? undefined;
-    // Páginas da plataforma que terminam em .do e não são tabela (ui_page.do, nav_to.do, home.do), com ou sem sys_id:
-    // sem isto o nome delas ia como "tabela" para a busca manual do painel.
-    if (m && NOT_A_TABLE.test(m[1]!)) return { surface: 'ui16' };
-    if (m && sysId && /^[0-9a-f]{32}$/.test(sysId)) return { table: m[1], sysId, surface: 'ui16' };
-    // Lista (incident_list.do, sem sys_id): a tabela é incident, não "incident_list" (ia assim para a busca manual).
-    if (m && !u.searchParams.has('sys_id') && m[1]!.endsWith('_list') && m[1]!.length > 5) return { table: m[1]!.slice(0, -5), surface: 'ui16' };
-    if (m) return { table: m[1], surface: 'ui16' };
-  } catch { /* ignore */ }
-  return {};
-}
 
 function pushContext(): void {
   const json = JSON.stringify(ctx);
@@ -521,9 +511,23 @@ function scheduleWorkspaceScan(): void {
   window.clearTimeout(wsTimer);
   wsTimer = window.setTimeout(decorateWorkspace, 800);
 }
+/**
+ * Depois de um clique (troca de aba "Details") ou de trocar de registro, o Workspace pode levar mais que 800 ms para
+ * montar o formulário, e uma varredura só deixava a tela sem ícones até o próximo clique. Aqui são algumas varreduras
+ * espaçadas, como na injeção. Não é laço: cada sequência tem fim, e uma nova substitui a anterior.
+ */
+let wsBurst: number[] = [];
+function burstWorkspaceScan(times: number[]): void {
+  if (!checkContext()) return;
+  if (ctx.surface !== 'workspace') return;
+  for (const id of wsBurst) window.clearTimeout(id);
+  wsBurst = times.map((ms) => window.setTimeout(decorateWorkspace, ms));
+}
+/** Clique: três varreduras (cada uma percorre a página inteira, e cliques são frequentes). Troca de registro: cinco. */
+function onWorkspaceClick(): void { burstWorkspaceScan([800, 2000, 5000]); }
 // Mudanças dentro de shadow roots não chegam ao MutationObserver do documento:
 // varre após cliques (troca de aba "Details"), após navegação e algumas vezes no início.
-document.addEventListener('click', scheduleWorkspaceScan, true);
+document.addEventListener('click', onWorkspaceClick, true);
 // O Workspace monta os campos conforme a rolagem: sem isto, os de baixo só ganhavam ícone depois de um clique.
 // `wheel` atravessa shadow DOM (o `scroll` de dentro dele não chega ao documento).
 document.addEventListener('wheel', scheduleWorkspaceScan, { capture: true, passive: true });
@@ -558,7 +562,7 @@ function checkUrl(): void {
   ctx = { ...ctx, table: fromUrl.table, sysId: fromUrl.sysId, display: fromUrl.sysId === ctx.sysId ? ctx.display : undefined, surface: fromUrl.surface ?? ctx.surface };
   pushContext();
   document.dispatchEvent(new CustomEvent('trail:request-context'));
-  scheduleWorkspaceScan();
+  burstWorkspaceScan([800, 2000, 4000, 8000, 15000]);
   welcome();
 }
 const urlTimer = window.setInterval(checkUrl, 700);

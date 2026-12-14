@@ -4,9 +4,10 @@ import '../shared/ui.css';
 import { bootPage, comboLabel, getPrefs, applyMotion, applyTheme, PREFS_KEY, savePrefs, type Prefs } from '../shared/prefs';
 import { t } from '../shared/i18n';
 import { Glyph, TrailMark } from '../shared/icons';
-import { connectableOrigin, listInstances, type InstanceSettings } from '../shared/instances';
+import { connectableOrigin, hasHostPermission, listInstances, type InstanceSettings } from '../shared/instances';
 import { send, type ProbeResult } from '../shared/messages';
 import type { AccessReport } from '@trail/core';
+import { dateLocale } from '../sidepanel/format';
 
 bootPage();
 const s = t(getPrefs().lang);
@@ -26,9 +27,17 @@ function Options() {
     return () => removeEventListener('storage', on);
   }, []);
   // O atalho dos ícones é o que o navegador tem hoje (a pessoa pode ter trocado); sem atalho atribuído, vale o da página.
-  const [iconsKey, setIconsKey] = useState('Alt+Shift+T');
+  const [iconsKey, setIconsKey] = useState(comboLabel('Alt+Shift+T')); // no Mac, Alt é Option
   useEffect(() => { if (!isDemo) void chrome.commands?.getAll().then((c) => { const k = c.find((x) => x.name === 'toggle-icons')?.shortcut; if (k) setIconsKey(k); }).catch(() => undefined); }, []);
   const [cleared, setCleared] = useState<string>();
+  /** Instância com o pedido de desconectar esperando confirmação (o primeiro clique só pergunta, na própria linha). */
+  const [confirming, setConfirming] = useState<string>();
+  const disconnect = async (origin: string) => {
+    setConfirming(undefined);
+    await send({ type: 'deactivate', origin }).catch(() => undefined);
+    await chrome.permissions.remove({ origins: [`${origin}/*`] }).catch(() => undefined);
+    refresh();
+  };
   const pick = <K extends keyof Prefs>(k: K, v: Prefs[K]) => {
     const next = { ...prefs, [k]: v };
     setPrefs(next);
@@ -44,7 +53,7 @@ function Options() {
     setList(l);
     if (isDemo) return;
     const g: Record<string, boolean> = {};
-    for (const i of l) g[i.origin] = await chrome.permissions.contains({ origins: [`${i.origin}/*`] }).catch(() => false);
+    for (const i of l) g[i.origin] = await hasHostPermission(i.origin);
     setGranted(g);
   }).catch(() => setList([]));
   useEffect(() => {
@@ -75,17 +84,27 @@ function Options() {
           {list.length === 0 && <p class="muted" style="margin:0">{s.noInstances}</p>}
           <ul class="list">
             {list.map((i) => (
-              <li>
+              <li class="wrap">
                 <span class="ev-icon">{Glyph.plug}</span>
                 <div class="grow"><code>{i.origin}</code>
                   {granted[i.origin] === false
                     ? <div class="small" style="color:var(--warn)">{s.instNoPermission}</div>
-                    : <div class="muted small">{s.enabledOn} {new Date(i.enabledAt).toLocaleString(prefs.lang === 'en' ? 'en-US' : 'pt-BR')}</div>}
+                    : <div class="muted small">{s.enabledOn} {new Date(i.enabledAt).toLocaleString(dateLocale(prefs.lang))}</div>}
                 </div>
                 {/* O pedido de permissão sai direto do clique (gesto do usuário), antes de qualquer await. */}
                 {granted[i.origin] === false && <button class="btn sm primary" onClick={() => void chrome.permissions.request({ origins: [`${i.origin}/*`] }).then(async (ok) => { if (ok) await send({ type: 'activate', origin: i.origin }); refresh(); }, () => refresh())}>{Glyph.plug} {s.instReconnect}</button>}
                 <button class="btn sm" onClick={() => void send({ type: 'clear-cache', origin: i.origin }).then(() => { setCleared(i.origin); setTimeout(() => setCleared((c) => (c === i.origin ? undefined : c)), 2500); }, () => undefined)}>{Glyph.refresh} <span role="status">{cleared === i.origin ? s.cacheCleared : s.clearCache}</span></button>
-                <button class="btn sm" onClick={async () => { await send({ type: 'deactivate', origin: i.origin }); await chrome.permissions.remove({ origins: [`${i.origin}/*`] }).catch(() => undefined); refresh(); }}>{s.deactivate}</button>
+                <button class="btn sm" aria-expanded={confirming === i.origin} onClick={() => setConfirming(confirming === i.origin ? undefined : i.origin)}>{s.deactivate}</button>
+                {confirming === i.origin && (
+                  <div class="notice bad small confirm" role="alertdialog" aria-label={s.disconnectAsk}>
+                    <b>{s.disconnectAsk}</b>
+                    <div class="what">{s.disconnectWhat}</div>
+                    <div class="row">
+                      <button class="btn sm" onClick={() => void disconnect(i.origin)}>{s.disconnectYes}</button>
+                      <button class="btn sm primary" ref={(el) => el?.focus()} onClick={() => setConfirming(undefined)}>{s.disconnectNo}</button>
+                    </div>
+                  </div>
+                )}
               </li>
             ))}
           </ul>

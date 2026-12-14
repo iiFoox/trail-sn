@@ -4,7 +4,7 @@
  */
 import type { RestClient } from './client/RestClient';
 import { writtenFields } from './conflicts';
-import { assignedLiterals, clientScriptsHere, decodeFlowValues, GLOBAL_RULES_LIMIT, humanQuery, isDynamicFlowValue, parseFieldValues, trackedQuery, walkHierarchy, withGlobalRules } from './util';
+import { assignedLiterals, clientScriptsHere, decodeFlowValues, escapeRegExp, GLOBAL_RULES_LIMIT, humanQuery, isDynamicFlowValue, parseFieldValues, trackedQuery, walkHierarchy, withGlobalRules } from './util';
 import type { Row } from './types';
 
 export type MapLane = 'client' | 'before' | 'after' | 'async' | 'other';
@@ -26,6 +26,11 @@ export interface FieldMap {
   table: string; field: string; tables: string[]; items: MapItem[];
   /** Fontes que não responderam (prazo, 5xx): o mapa pode estar incompleto. */
   missing?: string[];
+  /**
+   * Fontes que recusaram a leitura (403 ou filtro barrado): o que vem delas não entrou no mapa. Com `sys_script` aqui,
+   * mapa vazio quer dizer "sem acesso às regras", não "nada grava este campo".
+   */
+  denied?: string[];
   timing: { totalMs: number; calls: number };
 }
 
@@ -88,7 +93,7 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
   const started = Date.now();
   const calls0 = client.calls;
   // Fonte que não respondeu vira lista vazia, mas fica anotada: o painel avisa que o mapa pode estar incompleto.
-  const { q, missing, mark } = trackedQuery(client);
+  const { q, missing, denied, mark } = trackedQuery(client);
   const { table, field } = target;
   const { tables, gap } = await walkHierarchy(q, table);
   // Hierarquia cortada: o que vem das tabelas-mãe (regras de task) pode ter ficado de fora do mapa.
@@ -120,16 +125,18 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
   const items: MapItem[] = [];
   // Com a hierarquia: `gr.setValue('campo', ...)` num GlideRecord de outra tabela não é gravação neste campo.
   const writes = (script: string | undefined, template?: string) => writtenFields(script, template, tables).includes(field);
-  const lits = (script: string | undefined) => assignedLiterals(script, field) ?? [];
+  const lits = (script: string | undefined) => assignedLiterals(script, field, tables) ?? [];
+  // O nome do campo vem de quem chama (a página, um campo com ponto): escapado, para não virar parte da expressão.
+  const setsField = new RegExp(`setValue\\(\\s*['"]${escapeRegExp(field)}['"]`);
   const short = (s: string | undefined, n = 90) => { const t = (s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 
   for (const c of cs) {
-    if (!new RegExp(`setValue\\(\\s*['"]${field}['"]`).test(c.script ?? '')) continue;
+    if (!setsField.test(c.script ?? '')) continue;
     items.push({ lane: 'client', kind: 'client_script', name: c.name ?? '?', table: 'sys_script_client', ...(c.sys_id ? { sysId: c.sys_id } : {}), on: c.table ?? '', order: 0, when: c.type === 'onChange' ? `onChange de ${c.field}` : c.type ?? '', values: lits(c.script) });
   }
   for (const p of pols) {
     if (p.run_scripts !== 'true') continue;
-    const both = [p.script_true, p.script_false].filter((x) => new RegExp(`setValue\\(\\s*['"]${field}['"]`).test(x ?? ''));
+    const both = [p.script_true, p.script_false].filter((x) => setsField.test(x ?? ''));
     if (!both.length) continue;
     items.push({ lane: 'client', kind: 'ui_policy', name: p.short_description ?? '?', table: 'sys_ui_policy', ...(p.sys_id ? { sysId: p.sys_id } : {}), on: p.table ?? '', order: Number(p.order ?? 100), when: short(humanQuery(p.conditions, lang)) || 'sempre', values: both.flatMap((x) => lits(x)) });
   }
@@ -138,7 +145,7 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
     if (d['dl_definition.run_on_form_change'] === 'true') items.push({ ...base, lane: 'client', kind: 'data_lookup', when: 'ao mudar uma entrada no formulário' });
     if (d['dl_definition.run_on_update'] === 'true') items.push({ ...base, lane: 'before', kind: 'data_lookup', when: 'ao gravar' });
   }
-  const siWriters = sis.filter((x) => writes(x.script) || new RegExp(`setValue\\(\\s*['"]${field}['"]`).test(x.script ?? ''));
+  const siWriters = sis.filter((x) => writes(x.script) || setsField.test(x.script ?? ''));
   for (const b of brs) {
     const lane: MapLane = (b.when ?? '').startsWith('async') ? 'async' : b.when === 'after' ? 'after' : b.when === 'before' ? 'before' : 'other';
     const ops = [b.action_insert === 'true' ? 'insert' : '', b.action_update === 'true' ? 'update' : ''].filter(Boolean).join('/');
@@ -161,7 +168,7 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
     items.push({ lane: 'other', kind: 'ui_action', name: u.name ?? '?', table: 'sys_ui_action', ...(u.sys_id ? { sysId: u.sys_id } : {}), on: u.table ?? '', order: Number(u.order ?? 100), when: `botão${u.condition ? ` · ${short(u.condition)}` : ''}`, values: lits(u.script) });
   }
   for (const j of jobs) {
-    if (!writes(j.script) && !new RegExp(`setValue\\(\\s*['"]${field}['"]`).test(j.script ?? '')) continue;
+    if (!writes(j.script) && !setsField.test(j.script ?? '')) continue;
     items.push({ lane: 'other', kind: 'scheduled_job', name: j.name ?? '?', table: 'sysauto_script', ...(j.sys_id ? { sysId: j.sys_id } : {}), order: 0, when: `${j.run_type ?? ''}${j.run_time ? ` ${j.run_time.slice(11, 16)}` : ''}`.trim(), values: lits(j.script) });
   }
   const maps = new Map<string, Row>();
@@ -185,5 +192,6 @@ export async function fieldMap(client: RestClient, target: { table: string; fiel
   const laneOrder: Record<MapLane, number> = { client: 0, before: 1, after: 2, async: 3, other: 4 };
   items.sort((a, b) => laneOrder[a.lane] - laneOrder[b.lane] || a.order - b.order || a.name.localeCompare(b.name));
   const gone = missing();
-  return { table, field, tables, items, ...(gone.length ? { missing: gone } : {}), timing: { totalMs: Date.now() - started, calls: client.calls - calls0 } };
+  const refusedBy = denied();
+  return { table, field, tables, items, ...(gone.length ? { missing: gone } : {}), ...(refusedBy.length ? { denied: refusedBy } : {}), timing: { totalMs: Date.now() - started, calls: client.calls - calls0 } };
 }

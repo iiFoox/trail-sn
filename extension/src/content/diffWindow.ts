@@ -13,6 +13,8 @@ const CSS = `
 :host{all:initial}
 /* Página impressa sai sem a janela. */
 @media print{:host{display:none!important}}
+/* Preferência "Animações: desligadas" do Trail (o painel flutuante faz igual). */
+:host([data-motion="off"]) *{animation:none!important;transition:none!important}
 .win{position:fixed;z-index:2147483646;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;
   background:var(--bg);border:1px solid var(--line);box-shadow:0 28px 80px rgba(0,0,0,.45),0 0 0 .5px rgba(0,0,0,.4);
   font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:var(--fg);
@@ -26,15 +28,18 @@ const CSS = `
 .win.mini{transform-origin:50% 50%;animation:genie .34s cubic-bezier(.4,0,.2,1) both}
 .bar{height:38px;flex:none;display:flex;align-items:center;gap:12px;padding:0 12px;background:linear-gradient(180deg,var(--bar),var(--bar2));
   border-bottom:1px solid var(--line);cursor:default;user-select:none;-webkit-user-select:none}
-.lights{display:flex;gap:8px}
-.lights button{all:unset;width:12px;height:12px;border-radius:50%;display:grid;place-items:center;cursor:pointer;
-  box-shadow:inset 0 0 0 .5px rgba(0,0,0,.25);color:rgba(0,0,0,.55);font:700 9px/1 system-ui,sans-serif}
-.lights button span{opacity:0;transition:opacity .12s;pointer-events:none;transform:translateY(-.5px)}
+/* A bolinha continua com 12 px, mas o botão (a área que aceita o clique e o toque) tem 24 x 24. */
+.lights{display:flex;margin-left:-6px}
+.lights button{all:unset;position:relative;width:24px;height:24px;display:grid;place-items:center;cursor:pointer;
+  color:rgba(0,0,0,.55);font:700 9px/1 system-ui,sans-serif}
+.lights button:before{content:"";position:absolute;left:6px;top:6px;width:12px;height:12px;border-radius:50%;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.25)}
+.lights button span{position:relative;opacity:0;transition:opacity .12s;pointer-events:none;transform:translateY(-.5px)}
 .lights:hover button span,.lights button:focus-visible span{opacity:1}
-.lights button:focus-visible{outline:2px solid #4c9ffe;outline-offset:2px}
-.lights .c{background:#ff5f57}.lights .m{background:#febc2e}.lights .x{background:#28c840}
-.win:not(.focus) .lights:not(:hover) button{background:var(--line)}
-.title{flex:1;min-width:0;text-align:center;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:52px}
+.lights button:focus-visible:before{outline:2px solid #4c9ffe;outline-offset:2px}
+.lights .c:before{background:#ff5f57}.lights .m:before{background:#febc2e}.lights .x:before{background:#28c840}
+.win:not(.focus) .lights:not(:hover) button:before{background:var(--line)}
+.win:focus{outline:none}
+.title{flex:1;min-width:0;text-align:center;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:66px}
 .title small{font-weight:400;color:var(--mu);margin-left:6px}
 .body{flex:1;position:relative;background:var(--bg)}
 iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
@@ -58,6 +63,22 @@ const MARK = TRAIL_MINI(3);
 
 let current: { host: HTMLElement; close: () => void; destroy: () => void } | null = null;
 
+/** Animações (preferência "Animações" das configurações); o content script avisa ao ler e quando ela muda. */
+let motionOn = true;
+export function setDiffMotion(on: boolean): void {
+  motionOn = on;
+  const h = current?.host;
+  if (h) { if (on) delete h.dataset.motion; else h.dataset.motion = 'off'; }
+}
+/** Espera o fim de uma animação; sem animações, não espera. */
+const after = (ms: number, fn: () => void): void => { if (motionOn) setTimeout(fn, ms); else fn(); };
+/** O elemento com o foco, descendo pelos shadow roots (o painel flutuante e os campos do Workspace ficam dentro de um). */
+function deepActive(): HTMLElement | null {
+  let a = document.activeElement as HTMLElement | null;
+  while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement as HTMLElement;
+  return a && a !== document.body && a !== document.documentElement ? a : null;
+}
+
 /** O content script foi desligado (extensão recarregada, permissão retirada): a janela sai na hora, sem animação. */
 export function disposeDiffWindow(): void {
   current?.destroy();
@@ -67,8 +88,11 @@ export function disposeDiffWindow(): void {
 export function openDiffWindow(req: DiffWindowRequest): void {
   current?.close();
   const theme = req.theme ?? 'dark';
+  // Onde o foco estava (o botão do painel que abriu a janela, um campo do formulário): volta para lá ao fechar.
+  const focusBack = deepActive();
   const host = document.createElement('div');
   host.id = HOST_ID;
+  if (!motionOn) host.dataset.motion = 'off';
   const root = host.attachShadow({ mode: 'open' });
   const vw = innerWidth, vh = innerHeight;
   const w = Math.min(1180, vw - 48), h = Math.min(760, vh - 48);
@@ -77,7 +101,7 @@ export function openDiffWindow(req: DiffWindowRequest): void {
   const L = req.labels ?? { close: 'Fechar', min: 'Minimizar', max: 'Maximizar' };
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   root.innerHTML = `<style>${CSS}</style>
-    <div class="win ${theme} focus" role="dialog" aria-label="${esc(req.title)}">
+    <div class="win ${theme} focus" role="dialog" aria-label="${esc(req.title)}" tabindex="-1">
       <div class="bar">
         <div class="lights">
           <button class="c" data-a="close" aria-label="${esc(L.close)}" title="${esc(L.close)}"><span>✕</span></button>
@@ -93,6 +117,8 @@ export function openDiffWindow(req: DiffWindowRequest): void {
   const win = root.querySelector<HTMLElement>('.win')!;
   const place = (r: typeof rect) => Object.assign(win.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
   place(rect);
+  // O foco entra na janela: Esc e Tab passam a valer nela (antes ficava onde estava, atrás da janela).
+  try { win.focus({ preventScroll: true }); } catch { /* foco é conforto */ }
   // Abre "saindo" do lado do painel (direita), como se a janela viesse de lá.
   win.style.setProperty('--ox', req.from === 'left' ? '0%' : '100%');
   win.style.setProperty('--tx', req.from === 'left' ? '-30%' : '30%');
@@ -112,7 +138,7 @@ export function openDiffWindow(req: DiffWindowRequest): void {
     win.style.setProperty('--gx', `${innerWidth / 2 - (win.offsetLeft + win.offsetWidth / 2)}px`);
     win.style.setProperty('--gy', `${innerHeight - 40 - (win.offsetTop + win.offsetHeight / 2)}px`);
     win.classList.add('mini');
-    setTimeout(() => {
+    after(320, () => {
       win.style.display = 'none';
       win.classList.remove('mini');
       dock = document.createElement('div');
@@ -120,11 +146,13 @@ export function openDiffWindow(req: DiffWindowRequest): void {
       dock.setAttribute('role', 'button');
       dock.tabIndex = 0;
       dock.innerHTML = `<i>${MARK}</i>${esc(req.title)}`;
-      const restore = () => { dock?.remove(); dock = null; win.style.display = ''; win.style.animation = 'none'; void win.offsetWidth; win.style.animation = ''; fit(); };
+      const restore = () => { dock?.remove(); dock = null; win.style.display = ''; win.style.animation = 'none'; void win.offsetWidth; win.style.animation = ''; fit(); try { win.focus({ preventScroll: true }); } catch { /* foco é conforto */ } };
       dock.addEventListener('click', restore);
-      dock.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') restore(); });
+      dock.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); restore(); } });
       root.appendChild(dock);
-    }, 320);
+      // A janela sumiu com o foco dentro dela: ele vai para a pílula, que a traz de volta com Enter.
+      try { dock.focus({ preventScroll: true }); } catch { /* foco é conforto */ }
+    });
   };
 
   // A janela do navegador mudou de tamanho: a janela continua alcançável (os mesmos limites do arrasto) e não fica
@@ -144,7 +172,16 @@ export function openDiffWindow(req: DiffWindowRequest): void {
     unlisten();
     if (current?.host === host) current = null;
     win.classList.add('closing');
-    setTimeout(() => host.remove(), 240);
+    after(240, () => host.remove());
+    giveFocusBack();
+  };
+  // Só devolve o foco se ele ainda está na janela (ou em lugar nenhum): se a pessoa já clicou em outro ponto, fica lá.
+  const giveFocusBack = () => {
+    try {
+      const a = document.activeElement;
+      if (a && a !== host && a !== document.body) return;
+      if (focusBack?.isConnected) focusBack.focus({ preventScroll: true });
+    } catch { /* foco é conforto */ }
   };
   const destroy = () => { unlisten(); host.remove(); };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !dock) { e.stopPropagation(); close(); } };

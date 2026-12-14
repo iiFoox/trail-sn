@@ -13,7 +13,7 @@ import { recordLink } from '../shared/instances';
 import { getPrefs } from '../shared/prefs';
 import type { TabState } from '../shared/messages';
 import { RecordRuns } from './RecordRuns';
-import { parts, humanField } from './Result';
+import { humanField, parts, stamp, tzLabel } from './format';
 import { Loading } from './Loading';
 import { Val } from './Val';
 import { ErrorMsg } from './ErrorMsg';
@@ -21,10 +21,9 @@ import { FormStates } from './FieldLock';
 import { Fold } from './Fold';
 import { et } from '../shared/engineText';
 
-import { tzOpt } from '../shared/tz';
 const P = t(getPrefs().lang).p;
 /** Horário do CSV no fuso do painel (o do usuário no ServiceNow), com data completa: antes saía em UTC cru. */
-const csvTime = (utc: string): string => { const d = new Date(utc.replace(' ', 'T') + 'Z'); return isNaN(d.getTime()) ? utc : d.toLocaleString(getPrefs().lang === 'en' ? 'en-US' : 'pt-BR', { ...tzOpt() }); };
+const csvTime = (utc: string): string => { const d = new Date(utc.replace(' ', 'T') + 'Z'); return isNaN(d.getTime()) ? utc : stamp(d); };
 type B = NonNullable<TabState['batch']>;
 type SaveGroup = { key: string; at: string; cause: BatchItem['cause']; user: string; items: BatchItem[] };
 
@@ -72,7 +71,7 @@ export function Batch({ b, origin, onOpen, onCancel, advanced = false }: { b: B;
   const pct = b.items.length ? Math.round((done / b.items.length) * 100) : 0;
 
   const download = () => {
-    const blob = new Blob([batchCsv(b.items, (P.btCsvHeader as string[]).map((h) => h.replace(' (UTC)', '')), { time: csvTime, separator: getPrefs().lang === 'en' ? ',' : ';' })], { type: 'text/csv;charset=utf-8' });
+    const blob = new Blob([batchCsv(b.items, /* O cabeçalho diz em que fuso os horários estão: tinha perdido o "(UTC)" sem ganhar outro. */ (P.btCsvHeader as string[]).map((h) => h.replace('(UTC)', `(${tzLabel()})`)), { time: csvTime, separator: getPrefs().lang === 'en' ? ',' : ';' })], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `trail-${b.display ?? b.table}-${rec ? 'registro' : b.field}-${new Date().toISOString().slice(0, 10)}.csv`;
@@ -89,7 +88,7 @@ export function Batch({ b, origin, onOpen, onCancel, advanced = false }: { b: B;
             <div class="title">{rec && b.sysId ? <a href={recordLink(origin, b.table, b.sysId)} target="_blank" rel="noreferrer">{title}</a> : title}</div>
             {sub && <div class="muted small ell">{sub}</div>}
           </div>
-          {!running && b.items.length > 0 && <button class="btn sm" onClick={download} title={P.btCsvHint}>{Glyph.copy} CSV</button>}
+          {!running && b.items.length > 0 && <button class="btn sm" onClick={download} title={P.btCsvHint}>{Glyph.download} CSV</button>}
         </div>
         {b.error !== undefined && <div class="li"><span class="ck w">!</span><span class="grow">{fmt(P.btNotFound, { rec: b.error })}</span></div>}
         {b.items.length > 0 && (

@@ -11,17 +11,19 @@ import { getPrefs } from '../shared/prefs';
 import { looksLong } from '../shared/diff';
 import { changedFields, parsePayload } from '../shared/versions';
 import { ErrorMsg } from './ErrorMsg';
-import { DiffOverlay, DiffSummary, humanField, refLink } from './Result';
+import { DiffOverlay, DiffSummary } from './Result';
+import { humanField, locale, refLink } from './format';
 import { tzOpt } from '../shared/tz';
 
 const lang = getPrefs().lang;
-const P = t(lang).p;
+const S = t(lang);
+const P = S.p;
 const isDemo = new URLSearchParams(location.search).has('demo');
 
 const when = (s: string) => {
   if (!s) return '';
   const d = new Date(s.replace(' ', 'T') + 'Z');
-  return Number.isNaN(d.getTime()) ? s : d.toLocaleString(lang === 'en' ? 'en-US' : 'pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', ...tzOpt() });
+  return Number.isNaN(d.getTime()) ? s : d.toLocaleString(locale, { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', ...tzOpt() });
 };
 
 const sourceText = (v: RecordVersion) =>
@@ -50,6 +52,8 @@ export function VersionsTab({ target, origin, title }: { target: { table: string
   if (err) return <div class="box"><div class="li"><span class="ck w">!</span><span class="grow"><ErrorMsg msg={err} /></span></div></div>;
   if (!res) return <div class="box"><div class="li"><span class="spin" /><span class="grow muted small">{P.vrLoading}</span></div></div>;
   if (res.access === 'denied' || res.access === 'no_filter') return <div class="box"><div class="li"><span class="ck w">!</span><span class="grow small">{P.vrDenied}</span></div></div>;
+  // Sessão expirada (401): pede novo login, em vez de "a instância não respondeu".
+  if (res.access === 'expired' && !res.versions.length) return <div class="box"><div class="li"><span class="ck w">!</span><span class="grow small"><b>{S.sessionExpiredTitle}.</b> {S.errSession} <button class="link" onClick={() => setTry(n + 1)}>{P.ux.retry}</button></span></div></div>;
   // Sem resposta (prazo, 5xx, página de login): não é "não guarda versões".
   if ((res.access === 'timeout' || res.access === 'unknown') && !res.versions.length) return <div class="box"><div class="li"><span class="ck w">!</span><span class="grow small">{P.vrSlow} <button class="link" onClick={() => setTry(n + 1)}>{P.ux.retry}</button></span></div></div>;
   if (!res.versions.length) return <div class="box"><div class="li"><span class="ck">i</span><span class="grow small">{P.vrNone}</span></div></div>;

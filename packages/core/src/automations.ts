@@ -56,6 +56,7 @@ export async function tableAutomations(client: RestClient, target: { table: stri
       // no fim volta como lento, abaixo.
       const prev = access[table];
       if (!prev || prev === 'empty' || prev === 'unknown' || (prev === 'timeout' && r.access !== 'timeout')) access[table] = r.access;
+      if (r.access === 'expired' && prev !== 'denied' && prev !== 'no_filter') access[table] = 'expired';
       fails.note({ table, query, fields, limit }, r.access);
       return r.rows;
     } catch { fails.note({ table, query, fields, limit }, 'unknown'); return []; }
@@ -114,7 +115,7 @@ export async function tableAutomations(client: RestClient, target: { table: stri
     detail: `${en ? 'called by' : 'chamado por'} ${(callers.get(s.name ?? '') ?? []).join(', ')}`, writes: [], ...scope(s),
   }));
 
-  for (const t of fails.missing()) if (access[t] !== 'denied' && access[t] !== 'no_filter') access[t] = 'timeout';
+  for (const t of fails.missing()) if (access[t] !== 'denied' && access[t] !== 'no_filter' && access[t] !== 'expired') access[t] = 'timeout';
   return {
     table: target.table, tables, businessRules, scriptIncludes,
     clientScripts: cs.map((c) => ({ sysId: c.sys_id ?? '', name: c.name ?? '?', table: c.table ?? '', detail: c.type === 'onChange' && c.field ? `onChange ${en ? 'of' : 'de'} ${c.field}` : c.type ?? '', writes: [], ...scope(c) })),

@@ -5,7 +5,7 @@ export type Responder = (req: QueryRequest) => QueryResult | Row[] | undefined |
 
 /**
  * Cliente para testes: devolve fixtures por tabela. Cada tabela pode ter
- * uma lista fixa de linhas (filtrada de forma simplificada) ou uma função.
+ * uma lista fixa de linhas (filtrada e ordenada por `filterRows`) ou uma função.
  * Tabelas sem fixture devolvem acesso negado, para o teste declarar tudo que usa.
  */
 export class FakeRestClient implements RestClient {
@@ -50,33 +50,73 @@ export class FakeRestClient implements RestClient {
 }
 
 /**
- * Avaliador mínimo de encoded query para fixtures: suporta =, !=, IN, LIKE, STARTSWITH, >=, <=,
- * ORDERBY (ignorado), ^ como AND, ^OR como OU e ^NQ como OU entre consultas. Suficiente para as consultas do motor.
+ * Avaliador de encoded query para fixtures. Entende o que o motor envia: =, !=, IN, NOT IN, LIKE, NOTLIKE, STARTSWITH,
+ * ENDSWITH, ISEMPTY, ISNOTEMPTY, >=, <=, >, <, ^ como E, ^OR como OU com o termo anterior, ^NQ como OU entre consultas,
+ * ^EQ (fim, ignorado) e ORDERBY / ORDERBYDESC (ordenam o resultado, na ordem em que aparecem).
+ *
+ * Operador que o avaliador não conhece LANÇA erro. Antes casava com tudo: o teste passava com uma consulta que, na
+ * instância, devolveria outras linhas (revisão de 12/2026). Quem precisar de um operador novo implementa aqui.
  */
 export function filterRows(rows: Row[], query: string): Row[] {
+  const order: { field: string; desc: boolean }[] = [];
   const blocks = query.split('^NQ').map((q) => {
     // "a^ORb" junta b ao termo anterior como alternativa (a OU b).
     const groups: string[][] = [];
-    for (const t of q.split('^').filter((t) => t && !t.startsWith('ORDERBY'))) {
+    for (const t of q.split('^')) {
+      if (!t || t === 'EQ') continue;
+      const o = t.match(/^ORDERBY(DESC)?([a-z0-9_.]+)$/);
+      if (o) { order.push({ field: o[2]!, desc: !!o[1] }); continue; }
+      if (t.startsWith('ORDERBY')) throw new FakeQueryError(t, query);
       if (t.startsWith('OR') && groups.length) groups[groups.length - 1]!.push(t.slice(2));
       else groups.push([t]);
     }
     return groups;
   });
-  return rows.filter((row) => blocks.some((groups) => groups.every((g) => g.some((t) => matchTerm(row, t)))));
+  const out = rows.filter((row) => blocks.some((groups) => groups.every((g) => g.some((t) => matchTerm(row, t, query)))));
+  if (!order.length) return out;
+  // Ordenação estável: empate fica na ordem das fixtures. Números comparam como números (order, record_checkpoint).
+  const cmp = (a: string, b: string) => (NUMERIC.test(a) && NUMERIC.test(b) ? Number(a) - Number(b) : a < b ? -1 : a > b ? 1 : 0);
+  return [...out].sort((x, y) => {
+    for (const o of order) {
+      const d = cmp(x[o.field] ?? '', y[o.field] ?? '');
+      if (d) return o.desc ? -d : d;
+    }
+    return 0;
+  });
 }
 
-function matchTerm(row: Row, term: string): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = term.match(/^([\w.]+)IN(.*)$/))) {
-    const set = new Set(m[2]!.split(','));
-    return set.has(row[m[1]!] ?? '');
+/** Termo de consulta que o cliente de testes não sabe avaliar. */
+export class FakeQueryError extends Error {
+  constructor(public readonly term: string, public readonly query: string) {
+    super(`FakeRestClient: termo de consulta não suportado "${term}" em "${query}"`);
+    this.name = 'FakeQueryError';  }
+}
+
+const NUMERIC = /^-?\d+(?:\.\d+)?$/;
+/** Campo (minúsculo, com dot-walking) + operador + valor. Operadores mais longos primeiro: NOT IN antes de IN, NOTLIKE antes de LIKE. */
+const TERM = /^([a-z0-9_.]+)(NOT IN|NOTLIKE|NOT LIKE|ISNOTEMPTY|ISEMPTY|STARTSWITH|ENDSWITH|LIKE|IN|>=|<=|!=|>|<|=)([\s\S]*)$/;
+/** INSTANCEOF começa por IN: sem isto, cairia na lista IN com o valor "STANCEOF...". */
+const NOT_SUPPORTED = /^[a-z0-9_.]+INSTANCEOF/;
+
+function matchTerm(row: Row, term: string, query: string): boolean {
+  const m = NOT_SUPPORTED.test(term) ? null : term.match(TERM);
+  if (!m) throw new FakeQueryError(term, query);
+  const v = row[m[1]!] ?? '';
+  const val = m[3]!;
+  switch (m[2]) {
+    case 'IN': return val.split(',').includes(v);
+    case 'NOT IN': return !val.split(',').includes(v);
+    case 'STARTSWITH': return v.startsWith(val);
+    case 'ENDSWITH': return v.endsWith(val);
+    case 'LIKE': return v.includes(val);
+    case 'NOTLIKE': case 'NOT LIKE': return !v.includes(val);
+    case 'ISEMPTY': return v === '';
+    case 'ISNOTEMPTY': return v !== '';
+    case '>=': return v >= val;
+    case '<=': return v <= val;
+    case '>': return v > val;
+    case '<': return v < val;
+    case '!=': return v !== val;
+    default: return v === val;
   }
-  if ((m = term.match(/^([\w.]+)STARTSWITH(.*)$/))) return (row[m[1]!] ?? '').startsWith(m[2]!);
-  if ((m = term.match(/^([\w.]+)LIKE(.*)$/))) return (row[m[1]!] ?? '').includes(m[2]!);
-  if ((m = term.match(/^([\w.]+)>=(.*)$/))) return (row[m[1]!] ?? '') >= m[2]!;
-  if ((m = term.match(/^([\w.]+)<=(.*)$/))) return (row[m[1]!] ?? '') <= m[2]!;
-  if ((m = term.match(/^([\w.]+)!=(.*)$/))) return (row[m[1]!] ?? '') !== m[2]!;
-  if ((m = term.match(/^([\w.]+)=(.*)$/))) return (row[m[1]!] ?? '') === m[2]!;
-  return true;
 }

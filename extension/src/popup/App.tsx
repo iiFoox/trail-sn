@@ -2,13 +2,15 @@ import type { AccessReport } from '@trail/core';
 import { useEffect, useState } from 'preact/hooks';
 import { DEMO_ORIGIN } from '../shared/demoOrigin';
 import { fmt, t } from '../shared/i18n';
-import { applyTheme, getPrefs, loadPrefs, onThemeApplied, resolvedTheme, savePrefs } from '../shared/prefs';
+import { applyTheme, comboLabel, getPrefs, loadPrefs, onThemeApplied, resolvedTheme, savePrefs } from '../shared/prefs';
 import { Glyph, TrailMark } from '../shared/icons';
-import { isEnabled, looksLikeServiceNow } from '../shared/instances';
+import { hasHostPermission, isListed, looksLikeServiceNow } from '../shared/instances';
 import { send } from '../shared/messages';
 
 const s = t(getPrefs().lang);
 const isDemo = new URLSearchParams(location.search).has('demo');
+/** Atalho dos ícones quando o navegador não tem um atribuído: o que a página atende (no Mac, Alt é Option). */
+const DEFAULT_ICONS_KEY = comboLabel('Alt+Shift+T');
 
 export function App() {
   const [origin, setOrigin] = useState<string>(isDemo ? DEMO_ORIGIN : '');
@@ -17,7 +19,7 @@ export function App() {
   const [enabled, setEnabled] = useState(isDemo);
   const [access, setAccess] = useState<AccessReport | undefined>(isDemo ? ({ level: 'full', denied: [], states: {}, checkedAt: '' } as unknown as AccessReport) : undefined);
   const [icons, setIcons] = useState(getPrefs().showIcons);
-  const [shortcut, setShortcut] = useState('Alt+Shift+T');
+  const [shortcut, setShortcut] = useState(DEFAULT_ICONS_KEY);
   const [err, setErr] = useState<string>();
   const [theme, setTheme] = useState(resolvedTheme(getPrefs().theme));
   useEffect(() => onThemeApplied((t2) => setTheme(resolvedTheme(t2))), []);
@@ -26,7 +28,7 @@ export function App() {
   useEffect(() => {
     if (isDemo) return;
     void loadPrefs().then((p) => setIcons(p.showIcons));
-    void chrome.commands?.getAll().then((c) => { const k = c.find((x) => x.name === 'toggle-icons')?.shortcut; setShortcut(k || 'Alt+Shift+T'); }).catch(() => undefined);
+    void chrome.commands?.getAll().then((c) => { const k = c.find((x) => x.name === 'toggle-icons')?.shortcut; setShortcut(k || DEFAULT_ICONS_KEY); }).catch(() => undefined);
     void (async () => {
       const requestedTabId = Number(new URLSearchParams(location.search).get('tabId'));
       const [tab] = Number.isInteger(requestedTabId) && requestedTabId > 0
@@ -37,12 +39,15 @@ export function App() {
       try {
         const o = new URL(tab.url).origin;
         setOrigin(o);
-        let on = await isEnabled(o);
-        setIsSn(looksLikeServiceNow(tab.url) || on);
-        const granted = await chrome.permissions.contains({ origins: [`${o}/*`] }).catch(() => false);
-        if (on && !granted) on = false;
-        // Permissão já concedida mas instância ainda desligada (o popup fechou durante o pedido): liga agora.
-        if (!on && granted) {
+        const listed = await isListed(o);
+        const sn = looksLikeServiceNow(tab.url) || listed;
+        setIsSn(sn);
+        const granted = await hasHostPermission(o);
+        let on = listed && granted;
+        // Permissão já concedida mas instância ainda desligada (o popup fechou durante o pedido): liga agora. Só em
+        // endereço do ServiceNow ou que a pessoa já tenha conectado: quem deu ao Trail acesso a "todos os sites" nas
+        // configurações do navegador tem a permissão em qualquer página, e abrir o popup num site qualquer o ligava ali.
+        if (!on && granted && sn) {
           await send({ type: 'activate', origin: o });
           on = true;
         }
@@ -76,7 +81,10 @@ export function App() {
     if (tabId !== undefined) await chrome.tabs.sendMessage(tabId, { type: 'float-open', tabId }, { frameId: 0 }).catch(() => undefined);
     takeAccess(await send<AccessReport>({ type: 'check-access', origin, force: false }).catch(() => undefined));
   };
+  // Desconectar apaga o que o Trail guardou da instância: o primeiro clique só pergunta, dentro do próprio popup.
+  const [confirming, setConfirming] = useState(false);
   const disconnect = async () => {
+    setConfirming(false);
     await send({ type: 'deactivate', origin });
     await chrome.permissions.remove({ origins: [`${origin}/*`] }).catch(() => undefined);
     setEnabled(false);
@@ -128,7 +136,17 @@ export function App() {
           <button class="btn" title={s.detach} aria-label={s.detach} onClick={() => send({ type: 'open-panel', mode: 'window' })}>{Glyph.detach}</button>
           <button class="btn" title={s.options} aria-label={s.options} onClick={() => chrome.runtime.openOptionsPage()}>{Glyph.gear}</button>
         </div>
-        {enabled && <button class="link quiet" onClick={disconnect}>{s.disconnect}</button>}
+        {enabled && !confirming && <button class="link quiet" onClick={() => setConfirming(true)}>{s.disconnect}</button>}
+        {enabled && confirming && (
+          <div class="notice bad small confirm" role="alertdialog" aria-labelledby="dc-ask" aria-describedby="dc-what">
+            <b id="dc-ask">{s.disconnectAsk}</b>
+            <div id="dc-what" class="what">{s.disconnectWhat}</div>
+            <div class="row">
+              <button class="btn sm" onClick={() => void disconnect()}>{s.disconnectYes}</button>
+              <button class="btn sm primary" ref={(el) => el?.focus()} onClick={() => setConfirming(false)}>{s.disconnectNo}</button>
+            </div>
+          </div>
+        )}
       </main>
     </>
   );

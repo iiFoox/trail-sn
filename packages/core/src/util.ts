@@ -1,5 +1,6 @@
 import type { QueryRequest, QueryResult } from './client/RestClient';
-import type { AccessState, Row } from './types';
+import { foreignRecordVars, mask, receiverAt } from './scriptEval';
+import { unanswered, type AccessState, type Row } from './types';
 /** Datas da ServiceNow são "YYYY-MM-DD HH:mm:ss" em UTC. */
 export function toMs(t: string): number {
   return new Date(t.replace(' ', 'T') + 'Z').getTime();
@@ -240,25 +241,36 @@ export function evalCondition(cond: string | undefined, rec: Record<string, stri
   return unevaluated && out === true ? undefined : out;
 }
 
-/** Campos citados numa encoded query (para buscar só o necessário do registro). */
+/**
+ * Campos citados numa encoded query (para buscar só o necessário do registro). Entram também os de "muda"
+ * (VALCHANGES), "muda de" (CHANGESFROM) e "muda para" (CHANGESTO): sem os dois primeiros, o flow com gatilho "changes"
+ * não era reconhecido como reação à mudança do campo e ficava fora da prévia (revisão da 1.4.10).
+ */
 export function conditionFields(cond: string | undefined): string[] {
   if (!cond) return [];
-  return [...new Set(cond.split(/\^(?:OR|NQ)?/).map((t) => t.match(/^([a-z0-9_]+)(?:ISNOTEMPTY|ISEMPTY|STARTSWITH|ENDSWITH|NOTLIKE|LIKE|NOT IN|IN|!=|=|CHANGESTO)/)?.[1]).filter((x): x is string => !!x))];
+  return [...new Set(cond.split(/\^(?:OR|NQ)?/).map((t) => t.match(/^([a-z0-9_]+)(?:VALCHANGES|CHANGESFROM|CHANGESTO|ISNOTEMPTY|ISEMPTY|STARTSWITH|ENDSWITH|NOTLIKE|LIKE|NOT IN|IN|!=|=)/)?.[1]).filter((x): x is string => !!x))];
 }
 
 /**
  * Valores literais que um script grava no campo (`x.campo = 'v'`, `x.campo = 2`, `setValue('campo', 'v')`).
  * undefined quando o script não grava o campo de forma reconhecível ou grava algo não literal (variável, expressão).
+ *
+ * Olha quem recebe a gravação: a que vai para outro registro (`var gr = new GlideRecord(...)` que não reabre o
+ * `current`, ver `foreignRecordVars`) não conta. Antes contava qualquer `.campo =`, e a regra que fecha os filhos saía
+ * como "grava state = 7" no registro atual. `tables` (a tabela do registro e as tabelas-mãe), quando quem chama sabe.
  */
-export function assignedLiterals(script: string | undefined, field: string): string[] | undefined {
+export function assignedLiterals(script: string | undefined, field: string, tables?: string[]): string[] | undefined {
   if (!script) return undefined;
   const f = escapeRegExp(field);
   const lit = String.raw`\s*(?:(['"])((?:(?!\1).)*)\1|(-?\d+(?:\.\d+)?))\s*(?=[;)\n}]|$)`;
   const anyAssign = new RegExp(String.raw`(?:\.${f}\s*=(?!=)|setValue\(\s*['"]${f}['"]\s*,)`, 'g');
   const litAssign = new RegExp(String.raw`(?:\.${f}\s*=(?!=)|setValue\(\s*['"]${f}['"]\s*,)` + lit, 'g');
-  const total = (script.match(anyAssign) ?? []).length;
+  const masked = mask(script);
+  const foreign = foreignRecordVars(script, tables, masked);
+  const mine = (m: RegExpMatchArray) => !foreign.size || !foreign.has(receiverAt(masked, m.index ?? 0) ?? '');
+  const total = [...script.matchAll(anyAssign)].filter(mine).length;
   if (!total) return undefined;
-  const vals = [...script.matchAll(litAssign)].map((m) => m[2] ?? m[3] ?? '');
+  const vals = [...script.matchAll(litAssign)].filter(mine).map((m) => m[2] ?? m[3] ?? '');
   return vals.length === total ? vals : undefined;
 }
 
@@ -353,6 +365,32 @@ export function sameVal(a: string | undefined, b: string | undefined, from: Valu
   if (DT.test(a) && DT.test(b)) { if (from !== 'sent') return false; const d = Math.abs(toMs(a) - toMs(b)); return d <= 14 * 3600e3 && d % (15 * 60e3) === 0; }
   const x = BOOL[a], y = BOOL[b];
   return x !== undefined && y !== undefined && x === y && (a.length > 1 || b.length > 1);
+}
+
+/** Prefixo da transação de uma regra de negócio assíncrona no log de transações. */
+export const ASYNC_JOB = 'JOB: ASYNC: ';
+
+/**
+ * A transação "JOB: ASYNC: <nome>" é de uma regra assíncrona desta tabela? `asyncRules` são os nomes das regras
+ * assíncronas ativas da hierarquia (e da pseudo-tabela global). A transação é criada por `system`, e não por quem
+ * disparou (medido em 06/12/2026): só o nome a liga à tabela. Sem a lista (negada, prazo, 5xx), não conta: numa
+ * instância movimentada, um job assíncrono qualquer cai nos mesmos segundos de uma gravação.
+ */
+export function asyncRuleOf(url: string | undefined, asyncRules: ReadonlySet<string> | undefined): string | undefined {
+  const u = url ?? '';
+  if (!u.startsWith(ASYNC_JOB)) return undefined;
+  const name = u.slice(ASYNC_JOB.length).trim();
+  return name && asyncRules?.has(name) ? name : undefined;
+}
+
+/**
+ * Filtro de URL das transações que podem explicar uma gravação deste registro: as que citam o sys_id (formulário, API,
+ * botão do Workspace), os jobs ("JOB: ...", sem sys_id na URL) e o Scripts - Background. Vai sempre junto de uma janela
+ * de horário (só por URL a consulta não usa índice). Sem ele, a janela trazia as transações de toda a instância e, numa
+ * instância movimentada, o limite da consulta cortava justamente a deste registro. sys_id fora do padrão: sem filtro.
+ */
+export function recordTxFilter(sysId: string): string | undefined {
+  return isSysId(sysId) ? `urlLIKE${sysId}^ORurlSTARTSWITHJOB:^ORurlLIKE/sys.scripts.do` : undefined;
 }
 
 /** Transação de um botão do Workspace (inclui o Salvar). */
@@ -516,20 +554,23 @@ export async function walkHierarchy(q: RowQuery, table: string, max = 10): Promi
 
 /**
  * Consultas que anotam as fontes que não responderam (prazo, 5xx, rede, página de login), para módulos que antes
- * tratavam a falha como lista vazia e mostravam um resultado incompleto sem avisar. Negado não entra: é o perfil, e
- * o relatório de acesso já mostra. A mesma consulta que responde numa segunda tentativa sai da lista.
+ * tratavam a falha como lista vazia e mostravam um resultado incompleto sem avisar. Negado não entra em `missing`: é
+ * o perfil, não uma falha. Vai à parte, em `denied` (403 ou filtro recusado): sem isso, a tela mostrava "nenhuma regra"
+ * para quem só não pode ler as regras (revisão da 1.4.10). A mesma consulta que responde numa segunda tentativa sai
+ * das duas listas.
  */
-export function trackedQuery(client: { query: (r: QueryRequest) => Promise<QueryResult> }): { q: RowQuery; missing: () => string[]; mark: (table: string) => void } {
-  const failing = new Map<string, string>();
+export function trackedQuery(client: { query: (r: QueryRequest) => Promise<QueryResult> }): { q: RowQuery; missing: () => string[]; denied: () => string[]; mark: (table: string) => void } {
+  const log = failureLog();
   const q: RowQuery = async (table, query, fields, limit) => {
-    const key = `${table}|${query}|${fields.join(',')}|${limit}`;
     const r = await client.query({ table, query, fields, limit }).catch(() => ({ rows: [] as Row[], status: 0, access: 'unknown' as AccessState }));
-    if (r.access === 'timeout' || r.access === 'unknown') failing.set(key, table); else failing.delete(key);
+    log.note({ table, query, fields, limit }, r.access);
     return r.rows;
   };
-  const marked = new Set<string>();
-  return { q, missing: () => [...new Set([...failing.values(), ...marked])].sort(), mark: (t) => { marked.add(t); } };
+  return { q, missing: log.missing, denied: log.denied, mark: log.mark };
 }
+
+/** A fonte recusou a leitura (403, ou filtro barrado por Query ACL). Sessão expirada (401) não é recusa. */
+export const refused = (a: AccessState | undefined): boolean => a === 'denied' || a === 'no_filter';
 
 /** Regras lidas da pseudo-tabela `global` (consulta à parte, para não tirarem as da tabela do limite delas). */
 export const GLOBAL_RULES_LIMIT = 200;
@@ -563,15 +604,22 @@ export function clientScriptsHere<T extends { table?: string; applies_extended?:
   return rows.filter((c) => !c.table || c.table === recordTable || c.applies_extended !== 'false');
 }
 
-export function failureLog(): { note: (req: { table: string; query: string; fields: string[]; limit: number }, a: AccessState) => void; mark: (table: string) => void; missing: () => string[] } {
+export function failureLog(): {
+  note: (req: { table: string; query: string; fields: string[]; limit: number }, a: AccessState) => void; mark: (table: string) => void; missing: () => string[];
+  /** Fontes que recusaram a leitura (403 ou filtro barrado). `only`: só estas tabelas (as que sustentam o resultado). */
+  denied: (only?: readonly string[]) => string[];
+} {
   const failing = new Map<string, string>();
+  const refusing = new Map<string, string>();
   const marked = new Set<string>();
   return {
     note: (req, a) => {
       const key = `${req.table}|${req.query}|${req.fields.join(',')}|${req.limit}`;
-      if (a === 'timeout' || a === 'unknown') failing.set(key, req.table); else failing.delete(key);
+      if (unanswered(a)) failing.set(key, req.table); else failing.delete(key);
+      if (refused(a)) refusing.set(key, req.table); else refusing.delete(key);
     },
     mark: (t) => { marked.add(t); },
     missing: () => [...new Set([...failing.values(), ...marked])].sort(),
+    denied: (only) => [...new Set(refusing.values())].filter((t) => !only || only.includes(t)).sort(),
   };
 }

@@ -101,7 +101,7 @@ export function scriptFacts(ctx: ChangeContext, script: string | undefined, sour
   else if (known.length && known.length === v.values.length) out.push(fact('sets_other_value', source, `o código grava ${known.map((x) => `"${short(x, 40)}"`).join(', ')}, não "${short(nv, 40)}"`));
   else if (!known.length) {
     // Expressão que não calculamos: cai no reconhecimento de literais (compatível com a versão anterior).
-    const lits = assignedLiterals(script, ctx.field);
+    const lits = assignedLiterals(script, ctx.field, tables);
     if (lits && !lits.some((x) => sameVal(x, nv, from))) out.push(fact('sets_other_value', source, `o código grava ${lits.map((x) => `"${x}"`).join(', ')}, não "${nv}"`));
   }
   return out;
