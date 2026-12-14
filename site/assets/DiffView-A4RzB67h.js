@@ -1,4 +1,4 @@
-import{b as p,d as k,u as r,S as f}from"./icons-GHCjiizD.js";function M(e,s){return e.includes(`
+import{b as p,d as k,u as r,S as f}from"./icons-BT06lMuZ.js";function M(e,s){return e.includes(`
 `)||s.includes(`
 `)||e.length>80||s.length>80}function x(e,s){const n=e.replace(/\r\n/g,`
 `).split(`
