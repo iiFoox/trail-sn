@@ -10,8 +10,8 @@ A 1.4.10 é atualização da 1.4.9. O `manifest.json` é igual ao da 1.4.9 fora 
 ## SHA-256
 
 ```text
-3d5914b1b731c0dcdbe3f9d5844b122a7e98977e263e18e712b34cb09f2b8447  trail-chrome-1.4.10.zip
-249feafd69ad53ed16ada4ea0b0d7fa0b432e2a78e9f06f876f2970fa59dfa81  trail-extensao-1.4.10.zip
+ed7b384eee3b24bc9a623a90b0e9f393753028796fa8fc0fe8a110566978da32  trail-chrome-1.4.10.zip
+b099d4ac05862f4264bef2e72366e1d9682968ca5bfea9092d9e2cacf354ec65  trail-extensao-1.4.10.zip
 5bfc69f4200e68a8e21e83fda46964e28cb326a47bbca96e4115e6f57d596673  trail-chrome-1.4.9.zip
 929d869611f5be11392149fbd2237b54e07d88e1073982dfccf984b95bc5e96a  trail-extensao-1.4.9.zip
 ```

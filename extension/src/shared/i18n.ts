@@ -440,7 +440,7 @@ const dict = {
     sessionExpiredTitle: 'Sua sessão do ServiceNow expirou',
     sessionExpiredHint: 'Parte das consultas não foi respondida porque a sessão acabou. Entre de novo na instância e analise de novo.',
     reconnectTitle: 'Reconecte o Trail nesta instância',
-    instNoPermission: 'Sem permissão no navegador: a Trail não está ativa nesta instância.',
+    instNoPermission: 'Sem permissão no navegador: o Trail não está ativo nesta instância.',
     instReconnect: 'Reconectar',
     disconnectAsk: 'Desconectar mesmo?',
     disconnectWhat: 'O Trail sai desta instância: os ícones e o painel somem das páginas dela, e o que ele guardou neste navegador é apagado (resultados abertos, cache e a posição do painel). A instância sai da lista também nos seus outros navegadores sincronizados. Nada muda na instância.',
